@@ -97,13 +97,32 @@ wechatauto.Listener（读微信 4.x 本地库，add_all）
 
 ## 快速开始
 
-### 环境要求
+### 方式一：一键部署（推荐，小白可用）
 
-- Windows 10 / 11
-- 微信 PC 版 **4.x**，且保持登录
-- Python **3.11**（64 位）
+**前提**：Windows 10 / 11 + 已登录的微信 PC 版 4.x。**不需要你自己装 Python**。
 
-### 安装
+**第 1 步**：从仓库下载并解压（得到 `setup.bat`、`core.py` 等文件）。
+
+**第 2 步**：**双击 `setup.bat`**，剩下的全自动完成：
+
+- 自动下载并解压 **Python 3.11 嵌入式版**（约 20 MB）
+- 自动启用 `site-packages` 并装好 pip
+- 自动安装全部依赖（优先清华源，失败自动换阿里云源）
+- 在**桌面**创建「MsgAssistant」快捷方式
+- 静默启动程序，自动打开浏览器设置页
+
+**第 3 步**：浏览器会自动打开 `http://127.0.0.1:8792/`，在里面填你自己的 API 信息。
+
+之后**双击桌面「MsgAssistant」图标**即可随时启动（无黑窗、后台运行）。
+
+> 安装位置默认为 `%LOCALAPPDATA%\Programs\MsgAssistant`。想改位置，
+> 先设一个环境变量再运行：
+> `set MSGASSISTANT_HOME=D:\MsgAssistant` → 再双击 `setup.bat`。
+> 重复运行 `setup.bat` 是安全的：环境已存在会跳过下载，配置和知识库不会被清。
+
+### 方式二：手动部署（已有 Python 环境）
+
+适合有 Python 3.11（64 位）经验的用户。
 
 ```bash
 git clone https://github.com/451597353/wechat-msg-assistant.git
@@ -139,9 +158,8 @@ copy config.example.json data\config.json
 
 ### 运行
 
-```bash
-pythonw server.py
-```
+- **一键部署**：直接双击桌面「MsgAssistant」图标，后台启动，无黑窗。
+- **手动部署**：`pythonw server.py`
 
 浏览器打开 `http://127.0.0.1:8792/`，在设置页填 API 信息、导入知识库、勾选群白名单。
 
@@ -195,15 +213,17 @@ Excel 第一个 sheet，表头必须是「问题」「答案」：
 
 ```
 wechat-msg-assistant/
-├─ core.py              配置 / 知识库 / 大模型调用
-├─ listener.py          消息监听与过滤（核心：方向判定）
-├─ server.py            本机 HTTP 服务 + 单实例锁
-├─ page.html            Web 控制台页面
-├─ 消息助手.vbs         兼容启动脚本（已不推荐，见排障）
-├─ config.example.json  纯净配置模板
-├─ requirements.txt     依赖清单
-├─ assets/              图标
-└─ data/                运行数据（不入库，首次运行自动创建）
+├─ setup.bat            一键部署入口（自动装 Python + 依赖 + 建桌面图标）
+├─ core.py             配置 / 知识库 / 大模型调用
+├─ listener.py         消息监听与过滤（核心：方向判定）
+├─ server.py           本机 HTTP 服务 + 单实例锁
+├─ page.html           Web 控制台页面
+├─ 消息助手.vbs        兼容启动脚本（已不推荐，见排障）
+├─ config.example.json 纯净配置模板
+├─ requirements.txt    依赖清单
+├─ assets/             图标（app.ico / app.png）
+├─ .gitignore          运行数据、运行时、构建产物不入库
+└─ data/               运行数据（不入库，首次运行自动创建）
 ```
 
 ## License

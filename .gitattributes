@@ -2,7 +2,7 @@
 * text=auto eol=lf
 
 # Windows 脚本必须原样保留字节（CRLF），不能被 Git 转换，
-# 否则 cmd / WSH 解析异常（.vbs 报 800A0408）
+# 否则 cmd / WSH 解析异常（.vbs 报 800A0408、.bat 换行错乱）
 *.vbs  -text
 *.cmd  -text
 *.bat  -text
