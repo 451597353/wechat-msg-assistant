@@ -1,0 +1,341 @@
+# -*- coding: utf-8 -*-
+"""消息助手 · 本机设置服务
+
+启动：python server.py  →  浏览器打开 http://127.0.0.1:8792
+只监听 127.0.0.1，不对外暴露。
+"""
+import io, json, msvcrt, os, socket, sys, threading, time, webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, unquote
+import core, listener
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+PAGE = os.path.join(BASE, "page.html")
+PORT = 8792          # 起始端口；被占用时自动向后找
+PORT_TRIES = 20      # 最多向后试 20 个端口
+ACTIVE_PORT = None   # 实际绑定的端口
+SRV = None           # 服务实例，供退出接口关闭
+LOCK_FILE = os.path.join(BASE, "data", ".instance.lock")
+_LOCK_FH = None      # 单实例锁文件句柄（进程退出时自动释放）
+
+# pythonw.exe（无控制台）下 sys.stdout/stderr 是 None，
+# 任何 print 都会抛异常导致启动失败。重定向到日志文件，便于排错。
+if sys.stdout is None or sys.stderr is None:
+    try:
+        _log = open(os.path.join(BASE, "data", "server.log"), "a", encoding="utf-8")
+        sys.stdout = sys.stderr = _log
+    except Exception:
+        sys.stdout = sys.stderr = open(os.devnull, "w")
+
+
+def _shutdown():
+    """异步关闭：不能在 HTTP handler 线程里直接 shutdown（会自锁）。"""
+    try:
+        listener.stop()
+    except Exception:
+        pass
+    time.sleep(0.5)
+    try:
+        if SRV:
+            SRV.shutdown()
+            SRV.server_close()
+    except Exception:
+        pass
+    os._exit(0)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _json(self, obj, code=200):
+        b = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(b)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(b)
+
+    def _body(self):
+        try:
+            n = int(self.headers.get("Content-Length", 0))
+            return json.loads(self.rfile.read(n) or b"{}")
+        except Exception:
+            return {}
+
+    def do_GET(self):
+        p = urlparse(self.path).path
+        if p in ("/", "/index.html"):
+            try:
+                b = io.open(PAGE, "rb").read()
+            except Exception as e:
+                b = ("页面缺失: %s" % e).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(b)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(b)
+        elif p == "/api/config":
+            self._json(core.public_config())
+        elif p == "/api/knowledge":
+            q = urlparse(self.path).query
+            scope = q.split("scope=", 1)[1].split("&", 1)[0] if "scope=" in q else ""
+            self._json(core.kb_list(unquote(scope)))
+        elif p == "/api/knowledge/scopes":
+            groups = list_groups()
+            entries = [{"key": "", "label": "默认库（私聊 / 通用）"}]
+            seen = {""}
+            for g in groups:                       # 本机所有群都可直接建库
+                k = core.norm_scope(g.get("id"))
+                if k not in seen:
+                    seen.add(k)
+                    entries.append({"key": k, "label": str(g.get("name") or k)})
+            for s in core.all_scopes():            # 群里已删但还有数据的库，保留入口
+                if s and s not in seen:
+                    seen.add(s)
+                    entries.append({"key": s, "label": core.scope_label(s)})
+            wl = [core.norm_scope(x) for x in (core.load_config().get("group_whitelist") or [])]
+            self._json({"scopes": entries, "groups": groups, "whitelist": wl})
+        elif p == "/api/contacts":
+            self._json({"ok": True, "contacts": list_contacts()})
+        elif p == "/api/state":
+            self._json({"state": listener.state(), "events": core.read_events(100)})
+        elif p == "/api/health":
+            self._json({"ok": True, "port": ACTIVE_PORT, "preferred": PORT})
+        elif p == "/api/groups":
+            self._json({"ok": True, "groups": list_groups()})
+        else:
+            self._json({"error": "not found"}, 404)
+
+    def do_POST(self):
+        p = urlparse(self.path).path
+        d = self._body()
+        try:
+            if p == "/api/config":
+                core.save_config(d)
+                self._json({"ok": True})
+            elif p == "/api/test":
+                self._json(core.test_connection())
+            elif p == "/api/knowledge":
+                core.kb_add({"id": d.get("id"), "question": d.get("question"),
+                             "answer": d.get("answer"), "aliases": d.get("aliases"),
+                             "scope": d.get("scope")})
+                self._json({"ok": True, "items": len(core.kb_list(d.get("scope")))})
+            elif p == "/api/knowledge/delete":
+                self._json({"ok": True, "remaining": core.kb_delete(d.get("id"))})
+            elif p == "/api/knowledge/import":
+                import base64
+                raw = base64.b64decode(d.get("data") or "")
+                items, report = core.parse_kb_file(d.get("name"), raw)
+                result = core.kb_import(items, bool(d.get("replace")), scope=d.get("scope"))
+                result["report"] = report
+                self._json({"ok": True, **result})
+            elif p == "/api/knowledge/clear":
+                core.kb_clear(d.get("scope"))
+                self._json({"ok": True})
+            elif p == "/api/start":
+                listener.start()
+                self._json({"ok": True})
+            elif p == "/api/stop":
+                listener.stop()
+                self._json({"ok": True})
+            elif p == "/api/quit":
+                self._json({"ok": True})
+                threading.Thread(target=_shutdown, daemon=True).start()
+            elif p == "/api/open-page":
+                try:
+                    webbrowser.open("http://127.0.0.1:%d/" % ACTIVE_PORT)
+                    self._json({"ok": True})
+                except Exception as e:
+                    self._json({"ok": False, "error": str(e)})
+            elif p == "/api/autosend":
+                core.save_config({"auto_send": bool(d.get("on"))})
+                self._json({"ok": True})
+            elif p == "/api/group/add":
+                ok, gid = core.group_list_add(d.get("group"))
+                self._json({"ok": ok, "group": gid, "whitelist": core.load_config().get("group_whitelist")})
+            elif p == "/api/group/remove":
+                ok, gid = core.group_list_remove(d.get("group"))
+                self._json({"ok": ok, "group": gid, "whitelist": core.load_config().get("group_whitelist")})
+            elif p == "/api/dm/exclude":
+                ok, who = core.dm_exclude_add(d.get("who"))
+                self._json({"ok": ok, "who": who,
+                            "excluded": core.load_config().get("dm_excluded")})
+            elif p == "/api/dm/include":
+                ok, who = core.dm_exclude_remove(d.get("who"))
+                self._json({"ok": ok, "who": who,
+                            "excluded": core.load_config().get("dm_excluded")})
+            elif p == "/api/clear":
+                try:
+                    io.open(core.EVENT_FILE, "w", encoding="utf-8").close()
+                except Exception:
+                    pass
+                self._json({"ok": True})
+            else:
+                self._json({"error": "not found"}, 404)
+        except Exception as e:
+            self._json({"ok": False, "error": str(e)[:300]}, 400)
+
+
+def _port_in_use(p):
+    """主动探测：有程序正在监听即返回 True。
+
+    Windows 下 SO_REUSEADDR 会让 bind 强行抢到已被占用的端口，
+    不能只靠 bind 是否抛错来判断占用，必须先探测。
+    """
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(0.2)
+    try:
+        return s.connect_ex(("127.0.0.1", p)) == 0
+    finally:
+        s.close()
+
+
+def _acquire_instance_lock():
+    """单实例保护：抢不到锁说明已有实例在跑，返回 False。
+
+    用 msvcrt 字节锁而不是"文件存在即占用"：进程被强杀后锁由系统自动
+    释放，不会像 pid 文件那样留下死锁把程序锁死。
+    连点两次桌面图标时，第二个实例直接退出并打开已有实例的设置页，
+    否则会出现两个监听器同时收发微信消息、造成重复回复。
+    """
+    global _LOCK_FH
+    try:
+        os.makedirs(os.path.dirname(LOCK_FILE), exist_ok=True)
+        fh = open(LOCK_FILE, "a+b")
+    except Exception:
+        return True          # 建不了锁文件时不拦截启动
+    try:
+        fh.seek(0)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        fh.close()
+        return False         # 锁被占用 = 已有实例
+    _LOCK_FH = fh            # 句柄常驻，进程存活期间锁一直有效
+    return True
+
+
+def _find_running_instance_port():
+    """在候选端口里找一个已经在提供本服务的端口（用于跳到已有实例）。"""
+    import urllib.request
+    for p in range(PORT, PORT + PORT_TRIES):
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:%d/api/health" % p, timeout=0.5) as r:
+                d = json.loads(r.read().decode("utf-8", "ignore"))
+            if d.get("ok"):
+                return p
+        except Exception:
+            continue
+    return None
+
+
+def list_groups():
+    """只读本机微信库，返回群列表；读不到返回空列表，不让设置页崩。"""
+    try:
+        from wechatauto import WeChatDB
+        db = WeChatDB()
+        out = []
+        for g in (db.get_groups() or []):
+            gid = str(g.get("username") or "")
+            if gid:
+                out.append({"id": gid, "name": str(g.get("name") or gid),
+                            "members": int(g.get("member_count") or 0)})
+        return out
+    except Exception:
+        return []
+
+
+# 微信内置账号/服务号，不是通讯录里的好友
+_SYS_CONTACTS = {"filehelper", "floatbottle", "medianote", "tmessage", "qqmail",
+                 "fmessage", "qmessage", "qqsafe", "weixin", "weixinguanhaozhushou",
+                 "exmail_tool", "notifymessage", "weixinhelper", "qqconnect", "WeChatTeam"}
+
+
+def list_contacts():
+    """只读本机微信通讯录，返回全部好友（含从未聊过的），备注优先显示。"""
+    try:
+        from wechatauto import WeChatDB
+        db = WeChatDB()
+        conn = db._contact_conn()          # 通讯录表，非会话表
+        if not conn:
+            return []
+        rows = conn.execute(
+            "SELECT username, nick_name, remark FROM contact "
+            "WHERE local_type=1 AND delete_flag=0"
+        ).fetchall()
+        conn.close()
+        cfg = core.load_config()
+        bad = {str(x) for x in (cfg.get("exclude_names") or [])}
+        out = []
+        for r in rows:
+            u = str(r["username"] or "").strip()
+            if not u or u in _SYS_CONTACTS or "@chatroom" in u or "@openim" in u \
+                    or u.startswith("gh_") or u.endswith("@weclaw"):
+                continue
+            nick = str(r["remark"] or "").strip() or str(r["nick_name"] or "").strip()
+            if u in bad or (nick and nick in bad):
+                continue
+            out.append({"id": u, "name": nick or u, "has_name": bool(nick),
+                        "display": (nick + "（" + u + "）") if nick else u})
+        out.sort(key=lambda x: x["name"])
+        return out
+    except Exception:
+        return []
+
+
+def bind_server():
+    """从首选端口起逐个尝试；被占用则自动后移，全占用才报错。"""
+    global ACTIVE_PORT
+    last = None
+    for p in range(PORT, PORT + PORT_TRIES):
+        if _port_in_use(p):
+            continue
+        try:
+            srv = ThreadingHTTPServer(("127.0.0.1", p), Handler)
+            ACTIVE_PORT = p
+            return srv
+        except OSError as e:
+            last = e
+            continue
+    raise RuntimeError("端口 %d~%d 全部被占用：%s" % (PORT, PORT + PORT_TRIES - 1, last))
+
+
+def main():
+    global SRV
+    # 单实例：已有实例在跑就只打开它的设置页，不要再起第二个监听器
+    if not _acquire_instance_lock():
+        p = _find_running_instance_port()
+        print("消息助手已在运行" + ("（端口 %d）" % p if p else ""))
+        try:
+            webbrowser.open("http://127.0.0.1:%d/" % (p or PORT))
+        except Exception:
+            pass
+        return
+    SRV = bind_server()
+    print("=" * 54)
+    print("消息助手 · 独立版")
+    print("设置页 http://127.0.0.1:%d" % ACTIVE_PORT)
+    if ACTIVE_PORT != PORT:
+        print("（首选端口 %d 被占用，已自动切换到 %d）" % (PORT, ACTIVE_PORT))
+    print("在设置页点「退出程序」即可停止服务")
+    print("=" * 54)
+    try:
+        webbrowser.open("http://127.0.0.1:%d/" % ACTIVE_PORT)
+    except Exception:
+        pass
+    try:
+        SRV.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        try:
+            listener.stop()
+            SRV.server_close()
+        except Exception:
+            pass
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,313 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>消息助手 · 设置</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.6 -apple-system,"Microsoft YaHei",sans-serif;background:#f5f6fa;color:#242b45}
+.wrap{max-width:1080px;margin:0 auto;padding:26px 22px 60px}
+h1{font-size:22px;margin:0 0 4px;font-weight:600;color:#242b45}
+.sub{color:#78809a;font-size:13px;margin-bottom:20px}
+.card{background:#fff;border:1px solid #dde3f0;border-radius:12px;padding:20px;margin-bottom:16px;box-shadow:0 1px 3px rgba(30,40,80,.04)}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+button{border:0;border-radius:7px;padding:9px 18px;font-size:14px;cursor:pointer;color:#fff;background:#3b4c9a;font-weight:500}
+button:hover{background:#2e3b7c}button:disabled{background:#b9bfd0;cursor:not-allowed}
+button.stop{background:#b23b3b}button.ghost{background:#e8ecf5;color:#3b4c9a}button.mini{padding:5px 11px;font-size:12px}
+button.danger{background:#b23b3b}
+input,textarea,select{width:100%;border:1px solid #d3d9e8;border-radius:7px;padding:9px 11px;font:14px/1.5 inherit;color:#242b45;background:#fff}
+textarea{resize:vertical;min-height:110px}
+label{display:block;font-size:13px;color:#5b6480;margin:0 0 5px;font-weight:500}
+.field{margin-bottom:14px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.tabs{display:flex;gap:6px;margin-bottom:16px;border-bottom:1px solid #dde3f0}
+.tab{padding:10px 18px;cursor:pointer;color:#78809a;border-bottom:2px solid transparent;font-weight:500}
+.tab.on{color:#3b4c9a;border-bottom-color:#3b4c9a}
+.page{display:none}.page.on{display:block}
+.dot{width:9px;height:9px;border-radius:50%;background:#bbb;display:inline-block;margin-right:6px}
+.dot.on{background:#1a9d5c}.dot.bad{background:#d33}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:10px;margin-top:12px}
+.stat{background:#f7f8fc;border-radius:8px;padding:10px;text-align:center}
+.stat b{display:block;font-size:20px;color:#3b4c9a}.stat span{font-size:12px;color:#78809a}
+.feed{max-height:440px;overflow:auto}
+.ev{border-left:3px solid #dde3f0;padding:8px 12px;margin-bottom:7px;background:#fafbfe;border-radius:0 6px 6px 0;font-size:13px}
+.ev.msg{border-color:#3b4c9a}.ev.reply{border-color:#1a9d5c;background:#f2fbf6}
+.ev.skip{border-color:#bbb;color:#888}.ev.error{border-color:#d33;background:#fff2f2;color:#a22}
+.ev.sent{border-color:#96651a;background:#fff9ee}
+.ev .t{color:#99a0b5;font-size:11px;margin-right:8px}
+.ev .who{font-weight:600;color:#3b4c9a}
+.ev .body{white-space:pre-wrap;word-break:break-all;margin-top:3px}
+.note{font-size:12px;color:#96651a;background:#fff9ee;border:1px solid #f0dfb8;padding:9px 12px;border-radius:6px;margin-top:10px}
+.msg{font-size:13px;padding:10px 13px;border-radius:7px;margin-bottom:12px;display:none}
+.msg.ok{display:block;background:#f2fbf6;border:1px solid #bfe6cf;color:#1a7a48}
+.msg.err{display:block;background:#fff2f2;border:1px solid #f2c4c4;color:#a22}
+.kb-item{border:1px solid #e2e6f0;border-radius:8px;padding:12px 14px;margin-bottom:9px;background:#fbfcff}
+.kb-item .q{font-weight:600;color:#2e3b7c}
+.kb-item .a{color:#444c66;margin-top:3px;white-space:pre-wrap}
+.kb-item .al{font-size:12px;color:#99a0b5;margin-top:4px}
+.kb-item .ops{float:right;display:flex;gap:6px}
+.drop{border:1px dashed #b9c3dd;border-radius:8px;padding:14px;background:#f7f9ff;margin:14px 0}
+.drop .fmt{font-size:12px;color:#7b849e;line-height:1.8;margin:6px 0 10px}
+.sw{display:flex;align-items:center;gap:9px;cursor:pointer;user-select:none}
+.sw input{width:18px;height:18px;accent-color:#3b4c9a}
+code{background:#f0f2f8;padding:2px 6px;border-radius:4px;font-size:12px}
+</style></head><body><div class="wrap">
+<h1>消息助手</h1>
+<div class="sub">独立运行 · 配置与知识库只存本机 · 数据不经过任何第三方服务器</div>
+
+<div class="card">
+  <div class="row">
+    <button id="btn" onclick="toggle()">启动监听</button>
+    <label class="sw"><input type="checkbox" id="autosend"> 自动发送回复</label>
+    <span><span class="dot" id="dot"></span><span id="status">未启动</span></span>
+    <button class="ghost" onclick="clearFeed()">清空记录</button>
+    <button class="ghost" onclick="openPage()">打开设置页</button>
+    <button class="ghost danger" onclick="quitApp()">退出程序</button>
+  </div>
+  <div class="note">只回复<strong>好友发来的</strong>消息；自己手机/电脑发出的消息自动跳过。自动发送默认关闭，建议先开着开关观察几轮再决定是否代发。</div>
+  <div class="stats">
+    <div class="stat"><b id="s_seen">0</b><span>收到消息</span></div>
+    <div class="stat"><b id="s_friend">0</b><span>好友消息</span></div>
+    <div class="stat"><b id="s_self_msg">0</b><span>我方消息</span></div>
+    <div class="stat"><b id="s_unknown_sender">0</b><span>发送方未知</span></div>
+    <div class="stat"><b id="s_skipped">0</b><span>非好友</span></div>
+    <div class="stat"><b id="s_echo">0</b><span>回声拦截</span></div>
+    <div class="stat"><b id="s_replied">0</b><span>已生成回复</span></div>
+    <div class="stat"><b id="s_sent">0</b><span>已发送</span></div>
+    <div class="stat"><b id="s_group">0</b><span>群消息</span></div>
+    <div class="stat"><b id="s_no_at">0</b><span>群未@跳过</span></div>
+    <div class="stat"><b id="s_errors">0</b><span>错误</span></div>
+  </div>
+</div>
+
+<div class="tabs">
+  <div class="tab on" data-t="ai" onclick="tab('ai')">模型配置</div>
+  <div class="tab" data-t="persona" onclick="tab('persona')">AI 人设</div>
+  <div class="tab" data-t="kb" onclick="tab('kb')">知识库</div>
+  <div class="tab" data-t="dm" onclick="tab('dm')">私聊设置</div>
+  <div class="tab" data-t="group" onclick="tab('group')">群聊设置</div>
+  <div class="tab" data-t="log" onclick="tab('log')">运行记录</div>
+</div>
+
+<div class="page on" id="p-ai">
+  <div class="card">
+    <h3 style="margin:0 0 14px;font-size:15px">模型接口</h3>
+    <div class="field"><label>常用服务商（选一个自动填入）</label>
+      <select id="preset" onchange="applyPreset()">
+        <option value="">— 自定义 —</option>
+        <option value="deepseek">DeepSeek</option>
+        <option value="openai">OpenAI</option>
+        <option value="qwen">阿里云百炼（通义）</option>
+        <option value="moonshot">Moonshot Kimi</option>
+        <option value="glm">智谱 GLM</option>
+        <option value="agnes">Agnes AI</option>
+      </select>
+    </div>
+    <div class="field"><label>API 地址（Base URL，以 /v1 结尾）</label><input id="api_base" placeholder="https://api.deepseek.com/v1"></div>
+    <div class="grid2">
+      <div class="field"><label>模型名称</label><input id="model" placeholder="deepseek-chat"></div>
+      <div class="field"><label>API Key <span id="keynoted" style="color:#96651a"></span></label><input id="api_key" type="password" placeholder="留空表示不修改已保存的密钥"></div>
+    </div>
+    <div class="grid2">
+      <div class="field"><label>温度（越低越稳定）</label><input id="temperature" type="number" step="0.1" min="0" max="2"></div>
+      <div class="field"><label>最大回复字数（tokens）</label><input id="max_tokens" type="number" min="100" max="4000"></div>
+    </div>
+    <div class="row">
+      <button onclick="saveConfig()">保存配置</button>
+      <button class="ghost" onclick="testAI()">测试连通</button>
+    </div>
+    <div class="msg" id="cfgmsg"></div>
+    <div class="note">密钥只保存在本机 <code>data/config.json</code>，不会上传到我们或任何第三方服务器。留空 Key 表示沿用已保存的密钥。</div>
+  </div>
+</div>
+
+<div class="page" id="p-persona">
+  <div class="card">
+    <h3 style="margin:0 0 14px;font-size:15px">人设与回复要求</h3>
+    <div class="field"><label>人设（你是谁、说话风格、业务背景）</label><textarea id="persona" style="min-height:150px"></textarea></div>
+    <div class="field"><label>回复要求（长度、语气、禁止事项）</label><textarea id="reply_instructions"></textarea></div>
+    <button onclick="saveConfig()">保存人设</button>
+    <div class="msg" id="pmsg"></div>
+  </div>
+</div>
+
+<div class="page" id="p-kb">
+  <div class="card">
+    <h3 style="margin:0 0 6px;font-size:15px">知识库（问答对）</h3>
+    <div class="sub" style="margin-bottom:14px">客户问到相近问题时，把标准答案作为参考交给 AI，由 AI 用自己的话回复。<br>
+      <strong>每个群都能单独建库</strong>：在下面「当前管理的知识库」选某个群，添加的答案只在这个群生效；没选群的「默认库」给私聊用，也作为所有群的通用层。</div>
+    <div class="field" style="max-width:460px">
+      <label>当前管理的知识库（选群 = 只给该群用）</label>
+      <select id="kbscope" onchange="onScopeChange()"><option value="">默认库（私聊 / 通用）</option></select>
+      <div class="sub" style="margin-top:5px;font-size:12px" id="kbscopeTip"></div>
+    </div>
+    <div id="kblist"></div>
+    <div class="drop">
+      <div style="font-weight:600;color:#2e3b7c">批量导入（TXT / CSV / Word .docx / Excel .xlsx）</div>
+      <div class="fmt">
+        每行一条：<b>问题 ⇥ 答案</b>（制表符），也可用 <b>问题 | 答案</b>、<b>问题：答案</b>；或写成两行 <b>Q: 问题</b> / <b>A: 答案</b>。<br>
+        Excel：第 1 列问题、第 2 列答案、第 3 列同义问法（可选，只读第一个工作表）；Word 表格同样按行列读取。重复问题自动跳过。<br>
+        老版 .doc / .xls 请先另存为 .docx / .xlsx。文件只在本机解析，不上传。
+      </div>
+      <input type="file" id="kbfile" accept=".txt,.csv,.md,.docx,.xlsx,.xlsm">
+      <div class="row" style="margin-top:10px"><button onclick="importKB()">导入文件</button><button class="ghost danger" onclick="clearKB()">清空全部知识</button></div>
+      <div class="msg" id="importmsg"></div>
+    </div>
+    <hr style="border:0;border-top:1px solid #e8ecf5;margin:18px 0">
+    <div class="field"><label>问题</label><input id="kq" placeholder="例：你们支持定制吗？"></div>
+    <div class="field"><label>标准答案</label><textarea id="ka" style="min-height:90px" placeholder="写清楚、写具体，AI 会参考它组织语言"></textarea></div>
+    <div class="field"><label>同义问法（每行一个，可选）</label><textarea id="kal" style="min-height:70px" placeholder="能不能定制&#10;可以定做吗"></textarea></div>
+    <input type="hidden" id="kid">
+    <div class="row"><button onclick="saveKB()">保存这条知识</button><button class="ghost" onclick="resetKB()">清空表单</button></div>
+    <div class="msg" id="kbmsg"></div>
+  </div>
+</div>
+
+<div class="page" id="p-dm">
+  <div class="card">
+    <h3 style="margin:0 0 6px;font-size:15px">私聊回复名单</h3>
+    <div class="sub" style="margin-bottom:14px">私聊<strong>默认全部回复</strong>，用的是默认知识库（不带任何群业务）。<strong>不想让 AI 回复谁，就从下面移除</strong>，移除后该好友的消息会被静默跳过。</div>
+    <div class="msg" id="dmmsg"></div>
+    <div class="field"><label>不回复的好友（<span id="dmcount">0</span> 人）</label><div id="dmlist"></div></div>
+    <hr style="border:0;border-top:1px solid #e8ecf5;margin:18px 0">
+    <div class="field"><label>选择好友加入「不回复」名单</label>
+      <select id="dmpick"><option value="">— 读取本机好友列表 —</option></select>
+    </div>
+    <div class="row"><button class="ghost danger" onclick="dmExclude()">加入不回复</button><button class="ghost" onclick="loadContacts(true)">刷新好友列表</button></div>
+    <div class="note">名单只存本机；好友列表来自本机微信数据库。想恢复回复某人，在上方名单里点「恢复」。</div>
+  </div>
+</div>
+
+<div class="page" id="p-group">
+  <div class="card">
+    <h3 style="margin:0 0 6px;font-size:15px">群聊回复</h3>
+    <div class="sub" style="margin-bottom:14px">默认关闭。开启后只回复<strong>白名单里的群</strong>，没设置的群一律不回。</div>
+    <div class="row" style="margin-bottom:14px">
+      <label class="sw"><input type="checkbox" id="group_enabled" onchange="saveGroupCfg()"> 开启群聊回复</label>
+      <label class="sw"><input type="checkbox" id="group_at_only" onchange="saveGroupCfg()"> 群里必须 @ 我才回复</label>
+    </div>
+    <div class="msg" id="gmsg"></div>
+    <div class="field"><label>已允许的群（<span id="gcount">0</span> 个）</label><div id="glist"></div></div>
+    <hr style="border:0;border-top:1px solid #e8ecf5;margin:18px 0">
+    <div class="field"><label>选择群加入白名单</label>
+      <select id="gpick"><option value="">— 读取本机群列表 —</option></select>
+    </div>
+    <div class="row"><button onclick="groupAdd()">加入白名单</button><button class="ghost" onclick="loadGroups(true)">刷新群列表</button></div>
+    <div class="note">昵称自动从微信读取，改昵称后无需在此设置。群列表来自本机微信数据库，只在本机使用。<br>
+    每个群使用<strong>自己的知识库</strong>：到「知识库」页把「当前管理的知识库」切到对应群，即可为该群单独添加答案。A 群不会读到 B 群的知识。</div>
+  </div>
+</div>
+
+<div class="page" id="p-log">
+  <div class="card"><div class="feed" id="feed"></div></div>
+</div>
+</div>
+<script>
+const PRESETS={
+ deepseek:{base:"https://api.deepseek.com/v1",model:"deepseek-chat"},
+ openai:{base:"https://api.openai.com/v1",model:"gpt-4o-mini"},
+ qwen:{base:"https://dashscope.aliyuncs.com/compatible-mode/v1",model:"qwen-plus"},
+ moonshot:{base:"https://api.moonshot.cn/v1",model:"moonshot-v1-8k"},
+ glm:{base:"https://open.bigmodel.cn/api/paas/v4",model:"glm-4-flash"},
+ agnes:{base:"https://apihub.agnes-ai.com/v1",model:"agnes-3.0-flash"}
+};
+let timer=null;
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function tab(t){document.querySelectorAll('.tab').forEach(e=>e.classList.toggle('on',e.dataset.t===t));document.querySelectorAll('.page').forEach(e=>e.classList.toggle('on',e.id==='p-'+t));}
+function applyPreset(){const p=PRESETS[document.getElementById('preset').value];if(p){document.getElementById('api_base').value=p.base;document.getElementById('model').value=p.model;}}
+function show(id,ok,text){const e=document.getElementById(id);e.className='msg '+(ok?'ok':'err');e.textContent=text;setTimeout(()=>e.className='msg',6000);}
+function loadConfig(){fetch('/api/config').then(r=>r.json()).then(c=>{
+  document.getElementById('api_base').value=c.api_base||'';
+  document.getElementById('model').value=c.model||'';
+  document.getElementById('temperature').value=c.temperature;
+  document.getElementById('max_tokens').value=c.max_tokens;
+  document.getElementById('persona').value=c.persona||'';
+  document.getElementById('reply_instructions').value=c.reply_instructions||'';
+  document.getElementById('api_key').value='';
+  document.getElementById('keynoted').textContent=c.api_key_set?('（已保存：'+c.api_key_masked+'）'):'（未设置）';
+  document.getElementById('autosend').checked=!!c.auto_send;
+});}
+function saveConfig(){const d={api_base:document.getElementById('api_base').value.trim(),model:document.getElementById('model').value.trim(),temperature:parseFloat(document.getElementById('temperature').value),max_tokens:parseInt(document.getElementById('max_tokens').value),persona:document.getElementById('persona').value,reply_instructions:document.getElementById('reply_instructions').value,auto_send:document.getElementById('autosend').checked};
+  const k=document.getElementById('api_key').value.trim();if(k)d.api_key=k;
+  fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)}).then(r=>r.json()).then(x=>{show('cfgmsg',x.ok,x.ok?'配置已保存':'保存失败：'+x.error);if(x.ok)loadConfig();});}
+function testAI(){show('cfgmsg',true,'正在测试…');fetch('/api/test',{method:'POST'}).then(r=>r.json()).then(x=>show('cfgmsg',x.ok,'连通正常（'+x.ms+'ms）：'+x.reply+(x.error?' | '+x.error:''))).catch(e=>show('cfgmsg',false,'测试失败：'+e));}
+function curScope(){return document.getElementById('kbscope').value||'';}
+let SCOPE_META={};
+function scopeTip(){const k=curScope();if(!k)return '私聊使用；也是所有群共享的通用知识层。';const m=SCOPE_META[k]||{};return '仅「'+(m.label||'该群')+'」生效；群聊时还会叠加默认库的通用知识。'+(m.on?'':' ⚠ 该群还没加入群聊白名单，建好库后要到「群聊设置」启用才会回复。');}
+function loadScopes(sel){fetch('/api/knowledge/scopes').then(r=>r.json()).then(x=>{
+  const s=document.getElementById('kbscope');const cur=sel||s.value||'';
+  const wl=new Set(x.whitelist||[]);
+  SCOPE_META={};(x.scopes||[]).forEach(o=>SCOPE_META[o.key]={label:o.label,on:wl.has(o.key)});
+  s.innerHTML=(x.scopes||[]).map(o=>'<option value="'+esc(o.key)+'">'+esc(o.label)+(o.key&&!wl.has(o.key)?'（未开启回复）':'')+'</option>').join('');
+  s.value=cur;if(!s.value)s.value='';
+  document.getElementById('kbscopeTip').textContent=scopeTip();
+  loadKB();});}
+function onScopeChange(){document.getElementById('kbscopeTip').textContent=scopeTip();resetKB();loadKB();}
+function loadKB(){fetch('/api/knowledge?scope='+encodeURIComponent(curScope())).then(r=>r.json()).then(a=>{document.getElementById('kblist').innerHTML=a.length?a.map(x=>'<div class="kb-item"><div class="ops"><button class="mini ghost" onclick="editKB(\''+esc(x.id)+'\')">编辑</button><button class="mini danger" onclick="delKB(\''+esc(x.id)+'\')">删除</button></div><div class="q">'+esc(x.question)+'</div><div class="a">'+esc(x.answer)+'</div>'+(x.aliases&&x.aliases.length?'<div class="al">同义问法：'+esc(x.aliases.join(' / '))+'</div>':'')+'</div>').join(''):'<div style="color:#99a0b5;padding:10px 0">该库暂无知识，在下面添加第一条。</div>';});}
+function resetKB(){['kid','kq','ka','kal'].forEach(i=>document.getElementById(i).value='');}
+function editKB(id){fetch('/api/knowledge?scope='+encodeURIComponent(curScope())).then(r=>r.json()).then(a=>{const x=a.find(y=>y.id===id);if(!x)return;document.getElementById('kid').value=x.id;document.getElementById('kq').value=x.question;document.getElementById('ka').value=x.answer;document.getElementById('kal').value=(x.aliases||[]).join('\n');tab('kb');window.scrollTo(0,300);});}
+function saveKB(){const d={id:document.getElementById('kid').value,question:document.getElementById('kq').value.trim(),answer:document.getElementById('ka').value.trim(),aliases:document.getElementById('kal').value.split('\n').map(s=>s.trim()).filter(Boolean),scope:curScope()};
+  fetch('/api/knowledge',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)}).then(r=>r.json()).then(x=>{show('kbmsg',x.ok,x.ok?'已保存':'失败：'+x.error);if(x.ok){resetKB();loadKB();loadScopes();}});}
+function delKB(id){if(!confirm('确定删除这条知识？'))return;fetch('/api/knowledge/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:id})}).then(r=>r.json()).then(()=>loadKB());}
+function importKB(){const f=document.getElementById('kbfile').files[0];if(!f){show('importmsg',false,'请先选择文件');return;}
+  const r=new FileReader();r.onload=()=>{const data=String(r.result||'').split(',').pop()||'';
+    fetch('/api/knowledge/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:f.name,data:data,scope:curScope()})})
+    .then(r=>r.json()).then(x=>{if(!x.ok){show('importmsg',false,'导入失败：'+x.error);return;}
+      const rp=x.report||{};let t='成功导入 '+x.added+' 条'+(x.duplicates?'，跳过重复 '+x.duplicates+' 条':'')+'，当前共 '+x.total+' 条';
+      if(rp.error_count)t+='；'+rp.error_count+' 行未识别'+(rp.errors&&rp.errors.length?'（'+rp.errors[0]+'）':'');
+      show('importmsg',true,t);loadKB();loadScopes();document.getElementById('kbfile').value='';
+    }).catch(e=>show('importmsg',false,'导入失败：'+e));};r.readAsDataURL(f);}
+function clearKB(){const label=curScope()?'当前这个群':'默认库';if(!confirm('确定清空「'+label+'」的全部知识？此操作不可撤销，其他库不受影响。'))return;fetch('/api/knowledge/clear',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({scope:curScope()})}).then(r=>r.json()).then(()=>{show('importmsg',true,label+'已清空');loadKB();});}
+let CONTACT_NAMES={};
+function displayName(w){return CONTACT_NAMES[w]||w;}
+function loadDMList(){fetch('/api/config').then(r=>r.json()).then(c=>{
+  const ex=c.dm_excluded||[];document.getElementById('dmcount').textContent=ex.length;
+  document.getElementById('dmlist').innerHTML=ex.length?ex.map(w=>'<div class="kb-item"><span>'+esc(displayName(w))+'</span><div class="ops"><button class="mini ghost" onclick="dmInclude(\''+esc(w)+'\')">恢复</button></div></div>').join(''):'<div style="color:#99a0b5;padding:8px 0">名单为空，所有好友都会回复。</div>';});}
+function loadContacts(refresh){fetch('/api/contacts').then(r=>r.json()).then(x=>{
+  const sel=document.getElementById('dmpick');const cur=sel.value;
+  CONTACT_NAMES={};(x.contacts||[]).forEach(c=>CONTACT_NAMES[c.id]=c.display||c.name);
+  sel.innerHTML='<option value="">— 选择好友 —</option>'+(x.contacts||[]).map(c=>'<option value="'+esc(c.id)+'">'+esc(c.display||c.name)+'</option>').join('');
+  sel.value=cur||'';loadDMList();
+  if(refresh)show('dmmsg',true,'已读取 '+(x.contacts||[]).length+' 位好友（含未聊过的）');});}
+function dmExclude(){const w=document.getElementById('dmpick').value;if(!w){show('dmmsg',false,'请先选择好友');return;}
+  fetch('/api/dm/exclude',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({who:w})}).then(r=>r.json()).then(x=>{show('dmmsg',x.ok,x.ok?'已加入不回复名单':'失败');if(x.ok)loadDMList();});}
+function dmInclude(w){fetch('/api/dm/include',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({who:w})}).then(r=>r.json()).then(x=>{loadDMList();});}
+let GROUP_LIST=[],GROUP_WHITE=[];
+function loadGroupCfg(){fetch('/api/config').then(r=>r.json()).then(c=>{
+  document.getElementById('group_enabled').checked=!!c.group_enabled;
+  document.getElementById('group_at_only').checked=!!c.group_at_only;
+  GROUP_WHITE=c.group_whitelist||[];renderGroupList(GROUP_WHITE);});}
+function renderGroupList(list){
+  document.getElementById('gcount').textContent=list.length;
+  document.getElementById('glist').innerHTML=list.length?list.map(g=>'<div class="kb-item"><span>'+esc(groupName(g))+'</span><div class="ops"><button class="mini ghost" onclick="openGroupKB(\''+esc(g)+'\')">配置知识库</button><button class="mini danger" onclick="groupRemove(\''+esc(g)+'\')">移除</button></div></div>').join(''):'<div style="color:#99a0b5;padding:8px 0">白名单为空，所有群都不会回复。</div>';}
+function groupName(g){const o=(GROUP_LIST||[]).find(x=>x.id===g);return o?o.name:g;}
+function openGroupKB(g){tab('kb');loadScopes('g:'+g);window.scrollTo(0,0);}
+function saveGroupCfg(){const d={group_enabled:document.getElementById('group_enabled').checked,group_at_only:document.getElementById('group_at_only').checked};
+  fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)}).then(r=>r.json()).then(x=>show('gmsg',x.ok,x.ok?'已保存':'保存失败：'+x.error));}
+function loadGroups(refresh){fetch('/api/groups').then(r=>r.json()).then(x=>{
+  GROUP_LIST=x.groups||[];
+  const sel=document.getElementById('gpick');const cur=sel.value;
+  sel.innerHTML='<option value="">— 选择群 —</option>'+GROUP_LIST.map(g=>'<option value="'+esc(g.id)+'">'+esc(g.name)+'（'+g.members+'人）</option>').join('');
+  sel.value=cur||'';renderGroupList(GROUP_WHITE);
+  if(refresh)show('gmsg',true,'已读取 '+GROUP_LIST.length+' 个群');});}
+function groupAdd(){const g=document.getElementById('gpick').value;if(!g){show('gmsg',false,'请先选择群');return;}
+  fetch('/api/group/add',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({group:g})}).then(r=>r.json()).then(x=>{show('gmsg',x.ok,x.ok?'已加入白名单':'失败：'+x.group);if(x.ok)renderGroupList(x.whitelist||[]);});}
+function groupRemove(g){fetch('/api/group/remove',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({group:g})}).then(r=>r.json()).then(x=>{renderGroupList(x.whitelist||[]);});}
+function fmt(e){let c='ev '+e.type,h='<span class="t">'+e.ts+'</span>';if(e.from)h+='<span class="who">'+esc(e.from)+'</span> ';let b='';
+  if(e.type==='msg')b='【'+(e.direction==='out'?'我方发出':e.direction==='in'?'好友发来':'方向未知')+' / '+esc(e.kind||'消息')+'】 '+esc(e.content);
+  else if(e.type==='skip')b='跳过：'+esc(e.reason);else if(e.type==='reply')b='AI 回复：\n'+esc(e.content);else if(e.type==='sent')b='已发送：'+esc(e.content);else b=esc(e.text||'');
+  return '<div class="'+c+'">'+h+'<div class="body">'+b+'</div></div>';}
+function clearFeed(){document.getElementById('feed').innerHTML='';fetch('/api/clear',{method:'POST'});}
+function openPage(){fetch('/api/open-page',{method:'POST'}).then(r=>r.json()).then(x=>{if(!x.ok)alert('打开失败：'+(x.error||'未知错误'));});}
+function quitApp(){if(!confirm('确定退出消息助手？退出后监听会停止，需重新双击桌面「消息助手」图标才能恢复。'))return;
+  fetch('/api/quit',{method:'POST'}).then(()=>{document.body.innerHTML='<div style="padding:60px;text-align:center;font-size:18px;color:#3b4c9a">已退出。需要恢复时，重新双击桌面「消息助手」图标。</div>';}).catch(()=>{});}
+function refresh(){fetch('/api/state').then(r=>r.json()).then(d=>{const s=d.state;
+  document.getElementById('status').textContent=s.running?('运行中 · 自 '+s.started_at):(s.api_ok?'已就绪，未启动':'未连接微信');
+  document.getElementById('dot').className='dot '+(s.running?'on':(s.stats.errors>0?'bad':''));
+  document.getElementById('btn').textContent=s.running?'停止监听':'启动监听';
+  document.getElementById('btn').className=s.running?'stop':'';
+  ['seen','friend','self_msg','unknown_sender','skipped','echo','replied','sent','group','no_at','errors'].forEach(k=>document.getElementById('s_'+k).textContent=s.stats[k]);
+  document.getElementById('feed').innerHTML=d.events.map(fmt).join('');
+}).catch(()=>{});}
+function toggle(){const b=document.getElementById('btn'),u=b.textContent==='启动监听'?'/api/start':'/api/stop';fetch(u,{method:'POST'}).then(()=>setTimeout(refresh,400));}
+document.getElementById('autosend').onchange=function(){fetch('/api/autosend',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:this.checked})});};
+loadConfig();loadScopes();loadGroupCfg();loadGroups();loadDMList();loadContacts();refresh();timer=setInterval(refresh,2000);
+</script></body></html>

@@ -1,0 +1,673 @@
+# -*- coding: utf-8 -*-
+"""消息助手 · 配置 / 知识库 / 大模型直连
+
+不依赖小楚星使主程序，不上传任何数据到我们的服务器。
+用户自己填 API 地址 + Key + 模型，配置与知识库全部存本机。
+"""
+import os, io, json, re, time, threading, urllib.request, urllib.error
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.environ.get("WXAI_DATA_DIR") or os.path.join(BASE, "data")
+CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
+KB_FILE = os.path.join(DATA_DIR, "knowledge.json")
+EVENT_FILE = os.path.join(DATA_DIR, "events.jsonl")
+os.makedirs(DATA_DIR, exist_ok=True)
+
+DEFAULT_CONFIG = {
+    "api_base": "",          # 例 https://api.deepseek.com/v1
+    "api_key": "",
+    "model": "",
+    "temperature": 0.7,
+    "max_tokens": 800,
+    "persona": "你是一个专业的客服助手。请根据客户的问题，用自然、友好的语气简短回复。",
+    "reply_instructions": "只输出要发送的正文，不用 Markdown，不用引号包裹整段回复。",
+    "auto_send": False,
+    "exclude_names": ["公众号", "服务号", "订阅号消息", "腾讯新闻", "文件传输助手",
+                      "微信团队", "微信支付", "折叠的聊天"],
+    # 群聊：默认关闭；只认白名单，名单为空=任何群都不回复
+    "group_enabled": False,
+    "group_at_only": True,
+    "group_whitelist": [],
+    # 私聊：默认全部回复；从名单移除的好友不再回复（存 wxid）
+    "dm_excluded": [],
+}
+LOCK = threading.Lock()
+
+
+def _read_json(path, default):
+    try:
+        with io.open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def _write_json(path, obj):
+    tmp = path + ".tmp"
+    with io.open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def load_config():
+    cfg = dict(DEFAULT_CONFIG)
+    cfg.update(_read_json(CONFIG_FILE, {}))
+    return cfg
+
+
+def save_config(patch):
+    cfg = load_config()
+    for k, v in (patch or {}).items():
+        if k in DEFAULT_CONFIG:
+            cfg[k] = v
+    _write_json(CONFIG_FILE, cfg)
+    return cfg
+
+
+def public_config():
+    """给页面用：Key 脱敏，不回传完整密钥。"""
+    cfg = load_config()
+    k = str(cfg.get("api_key") or "")
+    cfg["api_key_masked"] = (k[:4] + "*" * max(0, len(k) - 8) + k[-4:]) if len(k) > 8 else ("*" * len(k))
+    cfg["api_key_set"] = bool(k)
+    cfg.pop("api_key", None)
+    return cfg
+
+
+def load_kb():
+    d = _read_json(KB_FILE, [])
+    return d if isinstance(d, list) else []
+
+
+def save_kb(items):
+    _write_json(KB_FILE, items)
+
+
+# ---------- 知识库归属（默认库 / 群专属库） ----------
+# scope 约定："" = 默认库（私聊用、也是所有群的通用层）；"g:<群wxid>" = 该群专属库。
+def norm_scope(scope):
+    s = str(scope or "").strip()
+    if not s or s in ("default", "默认", "通用"):
+        return ""
+    if s.startswith("g:"):
+        return s
+    if "@chatroom" in s:
+        return "g:" + s
+    return "g:" + s
+
+
+def scope_label(scope):
+    s = norm_scope(scope)
+    if not s:
+        return "默认库（私聊 / 通用）"
+    gid = s[2:]
+    try:
+        from wechatauto import WeChatDB
+        db = WeChatDB()
+        for g in (db.get_groups() or []):
+            if str(g.get("username") or "") == gid:
+                return str(g.get("name") or gid)
+    except Exception:
+        pass
+    return gid
+
+
+def all_scopes():
+    """页面下拉用：默认库 + 出现在数据里的所有群库。"""
+    scopes = [""]
+    for it in load_kb():
+        s = norm_scope(it.get("scope"))
+        if s and s not in scopes:
+            scopes.append(s)
+    return scopes
+
+
+def kb_list(scope=""):
+    s = norm_scope(scope)
+    return [x for x in load_kb() if norm_scope(x.get("scope")) == s]
+
+
+def kb_add(item):
+    items = load_kb()
+    it = dict(item or {})
+    it["id"] = str(it.get("id") or ("k%010d" % int(time.time() * 1000)))
+    it["question"] = str(it.get("question") or "").strip()
+    it["answer"] = str(it.get("answer") or "").strip()
+    it["aliases"] = [str(x).strip() for x in (it.get("aliases") or []) if str(x).strip()]
+    it["scope"] = norm_scope(it.get("scope"))
+    if not it["question"] or not it["answer"]:
+        raise ValueError("问题和答案不能为空")
+    found = False
+    for i, old in enumerate(items):
+        if old.get("id") == it["id"]:
+            items[i] = it
+            found = True
+            break
+    if not found:
+        items.append(it)
+    save_kb(items)
+    return it
+
+
+def kb_delete(kid):
+    items = [x for x in load_kb() if str(x.get("id")) != str(kid)]
+    save_kb(items)
+    return len(items)
+
+
+def kb_clear(scope=""):
+    """只清空指定库，其他库不受影响。"""
+    s = norm_scope(scope)
+    items = [x for x in load_kb() if norm_scope(x.get("scope")) != s]
+    save_kb(items)
+    return len(items)
+
+
+# ---------- 群聊白名单：没加进来的群一律不回复 ----------
+def _norm_group_id(v):
+    """群标识统一用 wxid（xxx@chatroom）；传群名时按名字查找。"""
+    s = str(v or "").strip()
+    if not s:
+        return ""
+    if s.endswith("@chatroom"):
+        return s
+    try:
+        from wechatauto import WeChatDB
+        db = WeChatDB()
+        for g in db.get_groups():
+            if str(g.get("name") or "").strip() == s:
+                return str(g.get("username") or "")
+    except Exception:
+        pass
+    return ""
+
+
+def group_list_add(value):
+    gid = _norm_group_id(value)
+    if not gid:
+        return False, "找不到这个群（可填群 wxid 或准确群名）"
+    with LOCK:
+        cfg = load_config()
+        a = [str(x) for x in (cfg.get("group_whitelist") or [])]
+        if gid not in a:
+            a.append(gid)
+        cfg["group_whitelist"] = a
+        _write_json(CONFIG_FILE, cfg)
+    return True, gid
+
+
+def group_list_remove(value):
+    gid = _norm_group_id(value)
+    if not gid:
+        return False, "找不到这个群"
+    with LOCK:
+        cfg = load_config()
+        cfg["group_whitelist"] = [x for x in (cfg.get("group_whitelist") or [])
+                                  if str(x) != gid]
+        _write_json(CONFIG_FILE, cfg)
+    return True, gid
+
+
+# ---------- 私聊：默认全部回复，可移除指定好友 ----------
+def dm_exclude_add(value):
+    """把好友加入「不回复」名单。value 可以是 wxid 或昵称。"""
+    s = str(value or "").strip()
+    if not s:
+        return False, "好友不能为空"
+    with LOCK:
+        cfg = load_config()
+        a = [str(x) for x in (cfg.get("dm_excluded") or [])]
+        if s not in a:
+            a.append(s)
+        cfg["dm_excluded"] = a
+        _write_json(CONFIG_FILE, cfg)
+    return True, s
+
+
+def dm_exclude_remove(value):
+    s = str(value or "").strip()
+    with LOCK:
+        cfg = load_config()
+        cfg["dm_excluded"] = [x for x in (cfg.get("dm_excluded") or []) if str(x) != s]
+        _write_json(CONFIG_FILE, cfg)
+    return True, s
+
+
+def is_dm_excluded(username, nickname=""):
+    ex = {str(x) for x in (load_config().get("dm_excluded") or [])}
+    return str(username or "") in ex or str(nickname or "") in ex
+
+
+# ---------- 批量导入：TXT / CSV / DOCX / XLSX（只用标准库，不增加依赖） ----------
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_S = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+_LINE_SEP = re.compile(r"\t|\s*[|｜]\s*|\s*=>\s*|\s{2,}")
+
+
+def _decode_text(raw):
+    for enc in ("utf-8-sig", "utf-8", "gb18030", "utf-16"):
+        try:
+            return raw.decode(enc)
+        except Exception:
+            pass
+    return raw.decode("utf-8", "replace")
+
+
+def _split_aliases(s):
+    return [p.strip() for p in re.split(r"[\n\r,，、;；]+", str(s or "")) if p.strip()]
+
+
+def _docx_lines(raw):
+    import zipfile
+    import xml.etree.ElementTree as ET
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        root = ET.fromstring(z.read("word/document.xml"))
+    body = root.find(_W + "body")
+
+    def para_text(p):
+        return "".join(t.text or "" for t in p.iter(_W + "t")).strip()
+
+    lines = []
+    for el in (body if body is not None else root):
+        if el.tag == _W + "p":
+            t = para_text(el)
+            if t:
+                lines.append(t)
+        elif el.tag == _W + "tbl":
+            for tr in el.findall(_W + "tr"):
+                cells = [para_text(tc) for tc in tr.findall(_W + "tc")]
+                if any(cells):
+                    lines.append("\t".join(cells))
+    return lines
+
+
+def _xlsx_rows(raw):
+    import zipfile
+    import xml.etree.ElementTree as ET
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        names = z.namelist()
+        shared = []
+        if "xl/sharedStrings.xml" in names:
+            sr = ET.fromstring(z.read("xl/sharedStrings.xml"))
+            for si in sr.findall(_S + "si"):
+                shared.append("".join(t.text or "" for t in si.iter(_S + "t")))
+        sheet = next((n for n in names if re.match(r"xl/worksheets/sheet\d+\.xml$", n)), None)
+        if not sheet:
+            return []
+        root = ET.fromstring(z.read(sheet))
+        rows = []
+        for row in root.iter(_S + "row"):
+            cells = {}
+            for c in row.findall(_S + "c"):
+                m = re.match(r"([A-Z]+)", c.get("r") or "")
+                if not m:
+                    continue
+                col = m.group(1)
+                t = c.get("t")
+                v = c.find(_S + "v")
+                if t == "inlineStr":
+                    val = "".join(x.text or "" for x in c.iter(_S + "t"))
+                elif v is None:
+                    val = ""
+                elif t == "s":
+                    try:
+                        val = shared[int(v.text or 0)]
+                    except Exception:
+                        val = v.text or ""
+                else:
+                    val = v.text or ""
+                cells[col] = str(val).strip()
+            if cells:
+                rows.append(cells)
+        return rows
+
+
+def parse_kb_file(name, raw):
+    """解析上传文件 → (条目列表, 报告)。条目: {question, answer, aliases}"""
+    ext = os.path.splitext(str(name or "").lower())[1]
+    if isinstance(raw, str):
+        raw = raw.encode("utf-8")
+    if ext in (".docx", ".dotx"):
+        lines, source = _docx_lines(raw), "Word"
+    elif ext in (".xlsx", ".xlsm"):
+        rows = _xlsx_rows(raw)
+        if rows:
+            head_a = rows[0].get("A", "").strip()
+            head_b = rows[0].get("B", "").strip()
+            if head_a in ("问题", "客户问题", "question", "Question", "Q") and \
+                    head_b in ("答案", "标准答案", "回答", "answer", "Answer", "A"):
+                rows = rows[1:]
+        lines = ["\t".join([r.get("A", ""), r.get("B", ""), r.get("C", "")])
+                 for r in rows if r.get("B")]
+        source = "Excel"
+    elif ext in (".txt", ".csv", ".md", ""):
+        lines, source = _decode_text(raw).splitlines(), "文本"
+    else:
+        raise ValueError("不支持 %s 格式，请用 .txt / .csv / .docx / .xlsx" % (ext or "无扩展名"))
+
+    items, errors, pending, loose_q = [], [], None, None
+
+    def drop_loose(idx):
+        nonlocal loose_q
+        if loose_q is not None:
+            errors.append("第%d行：问题未配对答案（%s）" % (idx, loose_q[:30]))
+            loose_q = None
+
+    for idx, line in enumerate(lines, 1):
+        s = str(line or "").strip()
+        if not s:
+            continue
+        mq = re.match(r"^(?:Q|问)\s*[:：]\s*(.+)$", s, re.I)
+        ma = re.match(r"^(?:A|答)\s*[:：]\s*(.+)$", s, re.I)
+        if mq:
+            drop_loose(idx)
+            if pending and pending["answer"]:
+                items.append(pending)
+            pending = {"question": mq.group(1).strip(), "answer": "", "aliases": []}
+            continue
+        if ma:
+            drop_loose(idx)
+            if not pending:
+                errors.append("第%d行：答案前面没有问题" % idx)
+                continue
+            pending["answer"] = ma.group(1).strip()
+            if pending["question"] and pending["answer"]:
+                items.append(pending)
+                pending = None
+            continue
+        parts = [p.strip() for p in _LINE_SEP.split(s) if p.strip()]
+        if len(parts) >= 2:
+            drop_loose(idx)
+            items.append({"question": parts[0], "answer": parts[1],
+                          "aliases": _split_aliases(" ".join(parts[2:]))})
+        elif re.search(r"[：:]", s) and re.split(r"[：:]", s, 1)[0].strip():
+            drop_loose(idx)
+            a, b = re.split(r"[：:]", s, 1)
+            items.append({"question": a.strip(), "answer": b.strip(), "aliases": []})
+        elif pending and not pending["answer"]:
+            drop_loose(idx)
+            pending["answer"] = s
+            items.append(pending)
+            pending = None
+        elif loose_q is None:
+            loose_q = s            # Word 常见：一段问题、下一段答案
+        else:
+            items.append({"question": loose_q, "answer": s, "aliases": []})
+            loose_q = None
+    if pending and pending["question"] and pending["answer"]:
+        items.append(pending)
+    if loose_q is not None:
+        errors.append("末尾有问题未配对答案（%s）" % loose_q[:30])
+
+    valid = []
+    for it in items:
+        if it.get("question") and it.get("answer"):
+            valid.append(it)
+        else:
+            errors.append("有条目缺少问题或答案")
+    return valid, {"source": source, "lines": len(lines), "parsed": len(valid),
+                   "errors": errors[:20], "error_count": len(errors)}
+
+
+def kb_import(items, replace=False, scope=""):
+    """批量写入指定库；只在同库内按问题文本去重。返回 {added, duplicates, total, scope_total}"""
+    s = norm_scope(scope)
+    with LOCK:
+        all_items = load_kb()
+        if replace:
+            all_items = [x for x in all_items if norm_scope(x.get("scope")) != s]
+            existing = []
+        else:
+            existing = [x for x in all_items if norm_scope(x.get("scope")) == s]
+        seen = set(re.sub(r"\s+", "", str(x.get("question") or "")) for x in existing)
+        out = list(all_items)
+        added = dup = 0
+        base = int(time.time() * 1000000)
+        for it in (items or []):
+            q = str(it.get("question") or "").strip()
+            a = str(it.get("answer") or "").strip()
+            if not q or not a:
+                continue
+            key = re.sub(r"\s+", "", q)
+            if key in seen:
+                dup += 1
+                continue
+            seen.add(key)
+            out.append({"id": "k%d_%d" % (base + added, added), "question": q,
+                        "answer": a, "aliases": it.get("aliases") or [], "scope": s})
+            added += 1
+        save_kb(out)
+    return {"added": added, "duplicates": dup, "total": len(out),
+            "scope_total": len(existing) + added}
+
+
+def log_event(ev):
+    ev = dict(ev)
+    ev.setdefault("ts", time.strftime("%H:%M:%S"))
+    try:
+        with io.open(EVENT_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+    return ev
+
+
+def read_events(limit=100):
+    try:
+        lines = io.open(EVENT_FILE, encoding="utf-8").read().splitlines()
+    except Exception:
+        return []
+    out = []
+    for line in lines[-limit:]:
+        try:
+            out.append(json.loads(line))
+        except Exception:
+            continue
+    return list(reversed(out))
+
+
+# ---------- 知识库检索（纯本地，不联网） ----------
+def _bigrams(s):
+    s = re.sub(r"[\s\W_]+", "", str(s or "").lower())
+    if not s:
+        return set()
+    return set(s[i:i + 2] for i in range(len(s) - 1)) | {s}
+
+
+def retrieve(question, scope=None, top_k=3, threshold=0.18):
+    """按 2-gram 覆盖率给知识条目打分，返回 [(条目, 分数), ...]。
+
+    scope=None（私聊）：只查默认库。
+    scope="g:<群wxid>"（群聊）：查默认库 + 该群专属库，绝不读其他群。
+    """
+    q = _bigrams(question)
+    if not q:
+        return []
+    if scope is None:
+        allowed = {""}
+    else:
+        allowed = {"", norm_scope(scope)}
+    scored = []
+    for it in load_kb():
+        if norm_scope(it.get("scope")) not in allowed:
+            continue
+        text = " ".join([it.get("question", "")] + list(it.get("aliases") or []))
+        grams = _bigrams(text)
+        if not grams:
+            continue
+        hit = len(q & grams)
+        score = hit / max(1, len(q))
+        # 整句包含额外加权
+        qq = str(question or "").strip()
+        if qq and (qq in str(it.get("question", "")) or qq in text):
+            score += 0.35
+        if score >= threshold:
+            scored.append((it, round(score, 3)))
+    scored.sort(key=lambda x: x[1], reverse=True)
+    return scored[:top_k]
+
+
+# ---------- 大模型直连（OpenAI 兼容 /chat/completions） ----------
+def normalize_base(raw):
+    s = str(raw or "").strip().strip('"').strip("'").rstrip("/")
+    if not s:
+        return ""
+    if re.match(r"^https?://", s, re.I):
+        return s
+    if s.startswith("//"):
+        return "https:" + s
+    if s.startswith("/"):
+        return ""
+    host = s.split("/")[0].split(":")[0]
+    local = bool(re.match(r"^(localhost|127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)", host))
+    return ("http://" if local else "https://") + s
+
+
+AI_ERR_LOG = os.path.join(DATA_DIR, "ai_error.log")
+
+
+def log_ai_error(title, detail):
+    """把 AI 调用的完整异常落到 data/ai_error.log，超过 512KB 轮转一份。"""
+    try:
+        if os.path.exists(AI_ERR_LOG) and os.path.getsize(AI_ERR_LOG) > 512 * 1024:
+            os.replace(AI_ERR_LOG, AI_ERR_LOG + ".1")
+        with io.open(AI_ERR_LOG, "a", encoding="utf-8") as f:
+            f.write("\n===== %s %s =====\n%s\n"
+                    % (time.strftime("%Y-%m-%d %H:%M:%S"), title, detail))
+    except Exception:
+        pass
+
+
+def _net_diag(url):
+    try:
+        proxies = urllib.request.getproxies()
+    except Exception as e:
+        proxies = "<getproxies failed: %r>" % (e,)
+    try:
+        cwd = os.getcwd()
+    except Exception as e:
+        cwd = "<getcwd failed: %r>" % (e,)
+    return "url = %s\nproxy = %r\ncwd = %s" % (url, proxies, cwd)
+
+
+def call_llm(messages, cfg=None, timeout=90, retries=3):
+    cfg = cfg or load_config()
+    base = normalize_base(cfg.get("api_base"))
+    key = str(cfg.get("api_key") or "").strip()
+    model = str(cfg.get("model") or "").strip()
+    if not base:
+        raise RuntimeError("未填写 API 地址")
+    if not key:
+        raise RuntimeError("未填写 API Key")
+    if not model:
+        raise RuntimeError("未填写模型名称")
+    url = base + "/chat/completions"
+    body = json.dumps({
+        "model": model,
+        "messages": messages,
+        "temperature": float(cfg.get("temperature", 0.7) or 0.7),
+        "max_tokens": int(cfg.get("max_tokens", 800) or 800),
+        "stream": False,
+    }).encode("utf-8")
+    data = None
+    last_err = None
+    for attempt in range(1, max(1, retries) + 1):
+        req = urllib.request.Request(
+            url, data=body, method="POST",
+            headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                data = json.loads(r.read().decode("utf-8"))
+            last_err = None
+            break
+        except urllib.error.HTTPError as e:
+            detail = ""
+            try:
+                detail = e.read().decode("utf-8")[:300]
+            except Exception:
+                pass
+            log_ai_error("HTTP %s（第 %d/%d 次）" % (e.code, attempt, retries),
+                         detail + "\n" + _net_diag(url))
+            if e.code == 429 and attempt < retries:
+                # 额度/频率限制：按 Retry-After 退避后重试
+                wait = 3.0
+                try:
+                    wait = min(15.0, max(1.0, float(e.headers.get("Retry-After") or 3)))
+                except Exception:
+                    pass
+                last_err = RuntimeError("HTTP 429 频率超限，等待 %.0f 秒重试" % wait)
+                time.sleep(wait)
+                continue
+            if e.code == 429:
+                raise RuntimeError("HTTP 429 接口限流/额度不足：%s" % detail[:200])
+            raise RuntimeError("HTTP %s %s" % (e.code, detail))
+        except (urllib.error.URLError, OSError) as e:
+            last_err = e
+            import traceback as _tb
+            log_ai_error("网络异常（第 %d/%d 次）%r" % (attempt, retries, e),
+                         _tb.format_exc() + "\n" + _net_diag(url))
+            if attempt < retries:
+                time.sleep(1.2 * attempt)
+                continue
+            raise RuntimeError("网络错误 %s（已重试 %d 次）" % (str(e), retries))
+    if data is None:
+        raise RuntimeError("网络错误 %s（已重试 %d 次）" % (last_err, retries))
+    for path in (("choices", 0, "message", "content"), ("message", "content"), ("content",)):
+        cur = data
+        try:
+            for k in path:
+                cur = cur[k]
+            if isinstance(cur, str) and cur.strip():
+                return cur.strip()
+        except Exception:
+            continue
+    raise RuntimeError("模型返回空内容")
+
+
+def build_system(question, cfg=None, scope=None):
+    cfg = cfg or load_config()
+    hits = retrieve(question, scope=scope, top_k=3)
+    greeting = ("你是真人，正在微信群里和大家聊天。请根据群里的问题与聊天记录，像真人一样自然、简短地回复。"
+                if scope is not None else
+                "你是真人，正在用微信和对方一对一聊天。请根据对方的问题与聊天记录，像真人一样自然、简短地回复。")
+    parts = [
+        greeting,
+        "人设：\n" + str(cfg.get("persona") or ""),
+        "回复要求：\n" + str(cfg.get("reply_instructions") or ""),
+    ]
+    if hits:
+        kb_text = "\n".join(
+            "%d. 客户问：%s\n   标准回答：%s" % (i + 1, h.get("question"), h.get("answer"))
+            for i, (h, _) in enumerate(hits)
+        )
+        parts.append("【参考资料】以下内容供你参考，用自己的话自然表达，不要照抄，不要提及资料或知识库：\n" + kb_text)
+    else:
+        parts.append("没有匹配的资料。按人设和常识自然聊天，不要编造具体价格、优惠、政策或参数；被问到时用自然的话说需要确认一下。不要提及资料或知识库。")
+    return "\n\n".join(parts)
+
+
+def ai_reply(question, history=None, cfg=None, scope=None):
+    """生成回复。history: [{sender:'对方'|'我', content:...}]
+    scope=None 私聊（默认库）；scope="g:<群wxid>" 群聊（默认库+本群库）。"""
+    cfg = cfg or load_config()
+    system = build_system(question, cfg, scope=scope)
+    user_lines = []
+    for m in (history or [])[-12:]:
+        user_lines.append("%s：%s" % (m.get("sender", "对方"), str(m.get("content", ""))[:300]))
+    user_lines.append("对方：%s" % str(question or "")[:1500])
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": "\n".join(user_lines)},
+    ]
+    return call_llm(messages, cfg)
+
+
+def test_connection():
+    cfg = load_config()
+    t0 = time.time()
+    text = call_llm([
+        {"role": "system", "content": "只回复两个字：正常"},
+        {"role": "user", "content": "测试连通"},
+    ], cfg, timeout=40)
+    return {"ok": True, "reply": text[:100], "ms": int((time.time() - t0) * 1000)}

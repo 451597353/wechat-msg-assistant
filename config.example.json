@@ -1,0 +1,15 @@
+{
+  "api_base": "",
+  "api_key": "",
+  "model": "",
+  "temperature": 0.7,
+  "max_tokens": 800,
+  "persona": "你是一个专业的客服助手。请根据客户的问题，用自然、友好的语气简短回复。",
+  "reply_instructions": "只输出要发送的正文，不用 Markdown，不用引号包裹整段回复。",
+  "auto_send": false,
+  "exclude_names": [],
+  "group_enabled": true,
+  "group_at_only": true,
+  "group_whitelist": [],
+  "dm_excluded": []
+}
