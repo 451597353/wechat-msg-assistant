@@ -27,9 +27,9 @@ DEFAULT_CONFIG = {
     "reply_instructions": "只输出要发送的正文，不用 Markdown，不用引号包裹整段回复。",
     "auto_send": False,
     # 决策解释（「我为什么这么回」）要**额外调一次模型**，每条消息 600~800 token。
-    # 纯展示用，不影响回复质量，所以默认关：想省额度就一直关着，
-    # 想看 AI 的判断依据时在设置页勾上即可。
-    "explain_enabled": False,
+    # 默认开：这是使用者核对 AI 判断的主要手段（看它推断对方在想什么、为什么这么接）。
+    # 想省额度就在顶栏把「决策解释」勾掉，关掉后线程都不起，一次 API 都不发。
+    "explain_enabled": True,
     # 解释专用模型（留空 = 跟主模型一样）。填个便宜的小模型能再省一大截。
     "explain_model": "",
     # 图片理解：收到图片时，先探测当前模型是否支持图片输入。
@@ -570,6 +570,10 @@ def normalize_base(raw):
 
 AI_ERR_LOG = os.path.join(DATA_DIR, "ai_error.log")
 
+# 网关是否认识「关掉思考」这类字段。第一 400 就置 True，之后不再发这些字段。
+# 放在模块级是为了整个进程只试错一次，而不是每条消息都试。
+_NO_THINK_FIELDS = False
+
 
 def log_ai_error(title, detail):
     """把 AI 调用的完整异常落到 data/ai_error.log，超过 512KB 轮转一份。"""
@@ -612,15 +616,26 @@ def call_llm(messages, cfg=None, timeout=90, retries=3, want_reasoning=False):
     if not model:
         raise RuntimeError("未填写模型名称")
     url = base + "/chat/completions"
-    body = json.dumps({
+    payload = {
         "model": model,
         "messages": messages,
         "temperature": float(cfg.get("temperature", 0.7) or 0.7),
         "max_tokens": int(cfg.get("max_tokens", 800) or 800),
         "stream": False,
-    }).encode("utf-8")
+    }
+    if not want_reasoning:
+        # 明确要求「不要长思考」：这是唯一真能省 token 的做法。
+        # reasoning_content 一旦生成就已经计费，事后不显示并不能退款。
+        # 只发网关认的字段（实测 tokenpay 系：认识这两个，不认 enable_thinking，
+        # 传了会直接 400）。实测 completion 12 → 2 token。
+        payload["reasoning_effort"] = "none"
+        payload["thinking"] = {"type": "disabled"}
+    body = json.dumps(payload).encode("utf-8")
     data = None
     last_err = None
+    # 有的网关对不认识的字段直接 400。第一次撞到 400 就退回最简请求体再试一次，
+    # 之后本进程不再加这些字段（记在 _NO_THINK_FIELDS 里）。
+    global _NO_THINK_FIELDS
     for attempt in range(1, max(1, retries) + 1):
         req = urllib.request.Request(
             url, data=body, method="POST",
@@ -651,6 +666,17 @@ def call_llm(messages, cfg=None, timeout=90, retries=3, want_reasoning=False):
                 continue
             if e.code == 429:
                 raise RuntimeError("HTTP 429 接口限流/额度不足：%s" % detail[:200])
+            if e.code == 400 and not _NO_THINK_FIELDS and not want_reasoning \
+                    and ("reasoning_effort" in detail or "thinking" in detail
+                         or "unsupported" in detail.lower()):
+                # 网关不认识「关思考」字段：去掉它们退回最简请求，本进程记住，
+                # 后面不再重复踩这个坑（否则每条消息都要多浪费一次请求）。
+                _NO_THINK_FIELDS = True
+                payload.pop("reasoning_effort", None)
+                payload.pop("thinking", None)
+                body = json.dumps(payload).encode("utf-8")
+                log_ai_error("网关不支持关思考字段，已退回最简请求体", detail)
+                continue
             raise RuntimeError("HTTP %s %s" % (e.code, detail))
         except (urllib.error.URLError, OSError) as e:
             last_err = e
@@ -828,7 +854,14 @@ def _pick_reasoning(data):
     if not cands:
         return ""
     # 取最长的一段，避免拿到空壳
-    return max(cands, key=len)[:4000]
+    best = max(cands, key=len)[:4000]
+    # 推理模型（尤其 teleai/step/glm 这些）习惯拿英文打草稿，
+    # 中文使用者看到满屏英文只会更困惑。原文里几乎没有中文就判为「不可读」，
+    # 直接丢掉——宁可显示「本轮没有」，也不要糊一段看不懂的英文上去。
+    zh = sum(1 for ch in best if "\u4e00" <= ch <= "\u9fff")
+    if zh < max(6, len(best) // 40):
+        return ""
+    return best
 
 
 def build_system(question, cfg=None, scope=None, img_blind=False):
@@ -891,9 +924,10 @@ def ai_reply(question, history=None, cfg=None, scope=None, want_trace=False,
 
     t0 = time.time()
     hits = retrieve(question, scope=scope, top_k=3)
-    text, reasoning = call_llm(messages, cfg, want_reasoning=True)
+    # 不再取 reasoning：模型的内心草稿基本是英文，对使用者没可读性，
+    # 「为什么这么回」改由 explain_reply 单独生成中文结论。
+    text = call_llm(messages, cfg)
     trace = {
-        "reasoning": reasoning,
         "kb_hits": len(hits),
         "kb_top": round(max([s for _, s in hits]) * 100) if hits else 0,
         "kb_questions": [str(h.get("question", ""))[:40] for h, _ in hits[:3]],
@@ -934,23 +968,33 @@ def explain_reply(question, history=None, reply="", cfg=None, scope=None,
         kb_desc = "没有命中任何知识库条目"
 
     sys_p = (
-        "你是这个微信账号背后的 AI。刚刚你已经回复完一条消息，现在要向用户解释"
+        "你是这个微信账号背后的 AI。刚刚你回完一条消息，现在要向使用者说明"
         "「我为什么这么回」。\n"
-        "用第一人称「我」说话，语气平实、像在跟人交代自己的判断过程，不要用术语，"
-        "不要复述回复原文，不要说「作为AI」这类话。\n"
+        "\n"
+        "【必须用简体中文写，一个英文字母都不要出现（人名/型号除外）。】\n"
+        "\n"
+        "写法要求：\n"
+        "- 用第一人称「我」，像跟同事口头交代一句，不要客气话、不要术语。\n"
+        "- 不要复述回复原文，不要说「作为AI」，不要分析自己的语气技巧。\n"
+        "- 每句都要有「对方说了什么 → 我据此推断对方怎么想 → 所以我这么回」的逻辑。\n"
+        "- 句子短，一句话说完一件事，不要排比、不要分点。\n"
+        "\n"
         "严格按 JSON 输出，不要 markdown 代码块，字段如下：\n"
-        '{"basis":"一句，我依据什么（看到了什么、用了什么资料）",'
-        '"judge":"一句，我怎么判断对方的意图、为什么定这个语气",'
-        '"alt":"一句，我考虑过但没选的另一种回法，以及为什么不选它（确实没有就留空字符串）",'
+        '{"basis":"一句话：对方这次具体说了什么/发了什么（客观事实，别评价）",'
+        '"judge":"一句话：我据此推断对方现在是什么状态、想要什么",'
+        '"alt":"一句话：我考虑过但没采用的另一种回法，以及为什么不用（真没有就留空）",'
         '"source":"kb 或 persona 或 context 或 none，这次主要靠什么"}'
     )
     user_p = "\n".join(filter(None, [
         "对方发来：" + str(question or "")[:800],
-        ("最近的对话：\n" + "\n".join(hist_lines)) if hist_lines else "",
+        ("之前的对话：\n" + "\n".join(hist_lines)) if hist_lines else "",
         "资料情况：" + kb_desc,
         ("我的人设设定：" + persona[:400]) if persona else "",
         ("我的回复要求：" + rules[:400]) if rules else "",
         "我最终回复的是：" + str(reply or "")[:600],
+        "",
+        "请用中文写。参考这个语气：「对方只回了句好的，我判断他这边事已经办完、"
+        "不想再多聊，所以我就回个嗯嗯收尾，不再追问」。",
     ]))
 
     # 解释允许单独指定模型：填了就 copy 一份 cfg 换模型，不影响主回复。

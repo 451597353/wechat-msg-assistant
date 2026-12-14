@@ -891,13 +891,14 @@ function renderDetail() {
         + '<div class="steps">' + steps.join('') + '</div>'
         + '</div></div>';
     } else {
-      const hasR = !!(th.reasoning && String(th.reasoning).trim());
-      h += '<div class="thinkbox" id="thbox">'
-        + '<div class="th" onclick="document.getElementById(\'thbox\').classList.toggle(\'collapsed\')">'
-        + '<span class="ic">✻</span><span class="tt">AI 思考过程</span><span class="ar">▾</span></div>'
-        + '<div class="tc">'
-        + (hasR ? esc(th.reasoning)
-          : '<span class="muted">这一轮没有生成解释（可能解释调用失败或被限流）。</span>')
+      // 不再展示模型内心草稿（reasoning_content）：那基本是英文原文，
+      // 读了也帮不上判断。「为什么这么回」由 explain 出中文结论，
+      // 没生成就老实说没生成，不拿草稿顶替。
+      h += '<div class="thinkbox">'
+        + '<div class="th"><span class="ic">✻</span>'
+        + '<span class="tt">这一轮没有生成「为什么这么回」</span></div>'
+        + '<div class="tc muted" style="padding:8px 12px">'
+        + '在顶栏勾选「决策解释」后，这里会显示中文的推理结论（每条多花 600~800 token）。'
         + '</div>'
         + '<div class="steps">' + steps.join('') + '</div>'
         + '</div>';
