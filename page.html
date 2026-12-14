@@ -752,7 +752,14 @@ function buildThreads(events) {
 
 /* ---------- 图片消息 ---------- */
 function isImg(t) { return (t.kind === '图片') || !!t.md5; }
-function imgUrl(t) { return '/api/img?k=' + encodeURIComponent(t.md5 || ''); }
+
+/* md5 只认 32 位 hex。服务端也会校验，这里再兜一层：
+   它会被拼进 onclick 属性，不掐死字符集就等于给自己留后门。 */
+function safeMd5(v) {
+  const s = String(v == null ? '' : v).toLowerCase();
+  return /^[0-9a-f]{32}$/.test(s) ? s : '';
+}
+function imgUrl(t) { return '/api/img?k=' + safeMd5(t.md5); }
 
 /* 列表里的小缩略图；解码没完成就先不显示，避免出现破图 */
 function thumbOf(t) {
@@ -761,13 +768,15 @@ function thumbOf(t) {
     + 'onerror="this.style.display=\'none\'">';
 }
 
-/* 详情里的图：解出来前给「读取中」，失败给「读不出来」，绝不放 XML 原文 */
+/* 详情里的图：解出来前给「读取中」，失败给「读不出来」，绝不放二进制原文。
+   点击放大用 data 属性 + 事件委托，不把 URL 拼进 onclick（避免属性注入面）。 */
 function imgBlockOf(t) {
   if (!isImg(t)) return '';
   const st = t.imgState || (t.md5 ? 'loading' : 'fail');
-  if (st === 'ok') {
-    return '<div class="imgwrap" onclick="zoomImg(\'' + esc(imgUrl(t)) + '\')">'
-      + '<img src="' + imgUrl(t) + '" alt="图片" '
+  const src = imgUrl(t);
+  if (st === 'ok' && src) {
+    return '<div class="imgwrap" data-zoom="' + src + '">'
+      + '<img src="' + src + '" alt="图片" '
       + 'onerror="this.parentNode.className=\'imgwrap fail\';this.parentNode.dataset.tip=\'图片读不出来\';this.remove()">'
       + '</div>';
   }
@@ -781,6 +790,15 @@ function zoomImg(url) {
   lb.querySelector('img').src = url;
   lb.classList.add('on');
 }
+
+/* 点图放大：事件委托，图是 innerHTML 动态生成的，绑不上 onclick */
+document.addEventListener('click', function (e) {
+  const w = e.target && e.target.closest ? e.target.closest('[data-zoom]') : null;
+  if (w) {
+    e.stopPropagation();
+    zoomImg(w.getAttribute('data-zoom'));
+  }
+});
 
 function renderStream() {  const box = document.getElementById('stream');
   const cnt = document.getElementById('streamcnt');

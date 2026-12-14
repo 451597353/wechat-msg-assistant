@@ -3,9 +3,11 @@
 
 设计要点（每条都是实测踩出来的，改动前先看原因）：
 
-1. **不调用 `download_image_original()`**。它内部会 `real_click` 抢鼠标、
-   `ChatWith()` 切会话、滚动消息列表，超时 60s。守护进程用它 = 用户鼠标被抢、
-   主循环被堵死。本模块只用 `MediaDownloader.download_image()`，它一次界面都不碰。
+1. **不碰微信界面**。`media.MediaDownloader.download_image_original()` 内部会
+   `real_click` 抢鼠标、`ChatWith()` 切会话、滚动消息列表，超时 60s ——
+   守护进程用它等于抢用户的鼠标、堵死主循环（实测卡住 6 分钟需强杀）。
+   本模块**完全不用 wechatauto 的媒体接口**，自己读文件、自己解密，
+   一次 UIA / 鼠标操作都没有。
 
 2. **AES 密钥自己找，不依赖库的 `detect_image_key()`**。库里的链路是按
    微信 4.2.0.53 写的（`MGR_SINGLETON_RVA = 0xbb6b788`），到 4.2.1.9 这个偏移
@@ -14,10 +16,10 @@
        内存里所有 4 字节整数 → MD5("%d" % dword + wxid)[:16] → 多张图交叉 AES 验证
    命中即锁定。实测 4.2.1.9 + 262 张真实图片：262/262 解出，成功率 100%。
 
-3. **密钥要持久化**。扫一遍内存约 30~90s，不能每条消息都扫。命中后写
-   `data/image_key.json`，之后直接读。
+3. **密钥要持久化**。扫一遍内存实测 7~90s（取决于命中位置），绝不能每条消息都扫。
+   命中后写 `data/image_key.json`，之后直接读（实测 41ms）。
 
-4. **图片永远有东西可显示**。解不出来就返回占位图，绝不让前端看到 XML 原文。
+4. **图片永远有东西可显示**。解不出来就返回占位图，绝不让前端看到二进制原文。
 """
 import os
 import re
@@ -178,7 +180,11 @@ def scan_key(account_dir, wxid, timeout=150.0, log=None):
                     ("Type", ctypes.c_ulong)]
 
     deadline = time.monotonic() + max(1.0, timeout)
+    # tried 用来去重：同一个 dword 在内存里会出现很多次，不去重会重复做 AES。
+    # 但扫全内存时候选数可达百万级（每个 int 在 set 里约 32 字节），
+    # 所以设上限——超了就清空重来，代价只是少量重复计算，内存不会失控。
     tried = set()
+    TRIED_MAX = 400000
     read_bytes = 0
     t0 = time.monotonic()
 
@@ -201,23 +207,36 @@ def scan_key(account_dir, wxid, timeout=150.0, log=None):
                             and not (mbi.Protect & 0x100)
                             and 0 < step <= 0x4000000)
                 if readable:
-                    buf = ctypes.create_string_buffer(step)
-                    br = ctypes.c_size_t(0)
-                    if k32.ReadProcessMemory(h, ctypes.c_void_p(mbi.BaseAddress or 0),
-                                             buf, step, ctypes.byref(br)) and br.value:
-                        raw = buf.raw[:br.value]
-                        read_bytes += len(raw)
-                        for off in range(0, len(raw) - 8, 4):
-                            d = struct.unpack_from("<I", raw, off)[0]
-                            if d == 0 or d > 0xFFFFFFFE or d in tried:
-                                continue
-                            tried.add(d)
-                            key = hashlib.md5(
-                                ("%d" % d + wxid).encode("utf-8")).hexdigest()[:16]
-                            if _aes_ok(key.encode(), probes):
-                                say("图片密钥：已定位（cfgDword=%d，试了 %d 个候选，%.0fs）"
-                                    % (d, len(tried), time.monotonic() - t0))
-                                return key, d
+                    # 分块读：一次性 create_string_buffer(64MB) 会在 Python 堆里
+                    # 真分配并清零 64MB，大区域下又慢又吃内存。
+                    base_addr = mbi.BaseAddress or 0
+                    CHUNK = 0x100000          # 1MB
+                    off_in_region = 0
+                    while off_in_region < step and time.monotonic() < deadline:
+                        n = min(CHUNK, step - off_in_region)
+                        buf = ctypes.create_string_buffer(n)
+                        br = ctypes.c_size_t(0)
+                        ok = k32.ReadProcessMemory(
+                            h, ctypes.c_void_p(base_addr + off_in_region),
+                            buf, n, ctypes.byref(br))
+                        if ok and br.value:
+                            raw = buf.raw[:br.value]
+                            read_bytes += len(raw)
+                            for off in range(0, len(raw) - 8, 4):
+                                d = struct.unpack_from("<I", raw, off)[0]
+                                if d == 0 or d > 0xFFFFFFFE or d in tried:
+                                    continue
+                                if len(tried) >= TRIED_MAX:
+                                    tried.clear()
+                                tried.add(d)
+                                key = hashlib.md5(
+                                    ("%d" % d + wxid).encode("utf-8")).hexdigest()[:16]
+                                if _aes_ok(key.encode(), probes):
+                                    say("图片密钥：已定位（cfgDWord=%d，试了 %d 个候选，%.0fs）"
+                                        % (d, len(tried), time.monotonic() - t0))
+                                    return key, d
+                        del buf
+                        off_in_region += n
                 addr = (mbi.BaseAddress or 0) + step
         finally:
             k32.CloseHandle(h)
