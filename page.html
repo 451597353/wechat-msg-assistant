@@ -84,6 +84,7 @@ code{background:#f0f2f8;padding:2px 6px;border-radius:4px;font-size:12px}
   <div class="tab" data-t="kb" onclick="tab('kb')">知识库</div>
   <div class="tab" data-t="dm" onclick="tab('dm')">私聊设置</div>
   <div class="tab" data-t="group" onclick="tab('group')">群聊设置</div>
+  <div class="tab" data-t="bc" onclick="tab('bc')">群发</div>
   <div class="tab" data-t="log" onclick="tab('log')">运行记录</div>
 </div>
 
@@ -193,6 +194,66 @@ code{background:#f0f2f8;padding:2px 6px;border-radius:4px;font-size:12px}
     <div class="row"><button onclick="groupAdd()">加入白名单</button><button class="ghost" onclick="loadGroups(true)">刷新群列表</button></div>
     <div class="note">昵称自动从微信读取，改昵称后无需在此设置。群列表来自本机微信数据库，只在本机使用。<br>
     每个群使用<strong>自己的知识库</strong>：到「知识库」页把「当前管理的知识库」切到对应群，即可为该群单独添加答案。A 群不会读到 B 群的知识。</div>
+  </div>
+</div>
+
+<div class="page" id="p-bc">
+  <div class="card">
+    <h3 style="margin:0 0 6px;font-size:15px">① 选择发送对象</h3>
+    <div class="sub" style="margin-bottom:14px">勾选要群发的好友或群。群发期间微信窗口会被反复唤起，请勿操作微信。</div>
+    <div class="row" style="margin-bottom:10px">
+      <select id="bc_kind" style="max-width:180px" onchange="bcRenderTargets()">
+        <option value="all">全部（好友+群）</option>
+        <option value="friend">仅好友</option>
+        <option value="group">仅群</option>
+      </select>
+      <input id="bc_search" style="max-width:240px" placeholder="搜索名称…" oninput="bcRenderTargets()">
+      <button class="ghost mini" onclick="bcSelectAll()">全选</button>
+      <button class="ghost mini" onclick="bcClearSel()">清空选择</button>
+      <button class="ghost mini" onclick="bcRefreshTargets()" title="重新读取微信通讯录（加好友/退群后立即生效）">刷新列表</button>
+    </div>
+    <div style="font-size:13px;color:#5b6480;margin-bottom:6px">已选 <b id="bc_count" style="color:#3b4c9a">0</b> 项 <span id="bc_loading" style="color:#99a0b5;margin-left:8px"></span></div>
+    <div id="bc_targets" style="max-height:320px;overflow:auto;border:1px solid #e2e6f0;border-radius:8px;background:#fbfcff;padding:6px 0"></div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin:0 0 10px;font-size:15px">② 编辑内容</h3>
+    <div class="field"><label>文本内容</label>
+      <textarea id="bc_text" style="min-height:100px" placeholder="输入要群发的内容（可留空，只发文件）"></textarea>
+    </div>
+    <div class="field"><label>附件（可多选）</label>
+      <input type="file" id="bc_files" multiple onchange="bcFileChange()">
+      <div class="sub" style="margin:6px 0 0;font-size:12px">支持图片/文档/视频/压缩包等微信能发的文件，可多选</div>
+    </div>
+    <div id="bc_filelist"></div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin:0 0 10px;font-size:15px">③ 发送设置</h3>
+    <div class="grid2">
+      <div class="field"><label>每条间隔（秒）· 越大越安全</label><input id="bc_interval" type="number" min="2" max="60" value="5"></div>
+      <div class="field"><label>失败重试次数</label><input id="bc_retry" type="number" min="0" max="3" value="1"></div>
+    </div>
+    <div class="row" style="margin-bottom:10px">
+      <button class="ghost" onclick="bcPreview()">预览</button>
+      <button id="bc_start" onclick="bcStart()">开始群发</button>
+      <button class="stop" id="bc_stop" onclick="bcStop()" disabled>停止</button>
+    </div>
+    <div id="bc_preview" style="font-size:13px;color:#444c66;padding:9px 12px;background:#f7f8fc;border-radius:7px;display:none"></div>
+    <div class="note">发送前请确认微信已登录、窗口未被遮挡。间隔越大越安全，建议 5 秒以上。中途可点「停止」。</div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin:0 0 10px;font-size:15px">④ 进度与日志</h3>
+    <div id="bc_progress_wrap" style="height:10px;background:#e8ecf5;border-radius:6px;overflow:hidden;margin-bottom:8px">
+      <div id="bc_progress_bar" style="height:100%;width:0;background:#3b4c9a;transition:width .3s"></div>
+    </div>
+    <div class="row" style="margin-bottom:10px">
+      <span id="bc_progress_text" style="font-size:13px;color:#5b6480">0 / 0</span>
+      <span style="flex:1"></span>
+      <button class="ghost mini" id="bc_export" onclick="bcExport()">导出本次记录</button>
+    </div>
+    <div id="bc_log" style="max-height:300px;overflow:auto"></div>
   </div>
 </div>
 
@@ -310,4 +371,181 @@ function refresh(){fetch('/api/state').then(r=>r.json()).then(d=>{const s=d.stat
 function toggle(){const b=document.getElementById('btn'),u=b.textContent==='启动监听'?'/api/start':'/api/stop';fetch(u,{method:'POST'}).then(()=>setTimeout(refresh,400));}
 document.getElementById('autosend').onchange=function(){fetch('/api/autosend',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:this.checked})});};
 loadConfig();loadScopes();loadGroupCfg();loadGroups();loadDMList();loadContacts();refresh();timer=setInterval(refresh,2000);
+
+/* ================= 群发 ================= */
+let BC_TARGETS=[],BC_SEL=new Set(),BC_FILES=[],BC_LOADED=false,BC_POLL=null,BC_LOGS=[],BC_STATE=null;
+function bcEl(id){return document.getElementById(id);}
+function bcFmtSize(n){n=Number(n)||0;return n>=1048576?(n/1048576).toFixed(1)+' MB':Math.max(1,Math.round(n/1024))+' KB';}
+function bcKindLabel(t){return t.kind==='group'?'群'+(t.members?' '+t.members+'人':''):'好友';}
+function bcTabColor(k){return k==='group'?'#96651a':'#3b4c9a';}
+function bcVisible(){
+  const kind=bcEl('bc_kind').value,kw=(bcEl('bc_search').value||'').trim().toLowerCase();
+  return BC_TARGETS.filter(t=>(kind==='all'||t.kind===kind)&&(!kw||String(t.name||'').toLowerCase().includes(kw)||String(t.id||'').toLowerCase().includes(kw)));
+}
+function bcUpdateCount(){bcEl('bc_count').textContent=BC_SEL.size;}
+function bcLoadTargets(){
+  const tip=bcEl('bc_loading');tip.textContent='读取中…';
+  fetch('/api/broadcast/targets').then(r=>r.json()).then(x=>{
+    if(!x.ok){tip.textContent='读取失败：'+(x.error||'未知错误');return;}
+    BC_TARGETS=x.targets||[];
+    const fc=(x.friend_count!=null?x.friend_count:BC_TARGETS.filter(t=>t.kind==='friend').length);
+    const gc=(x.group_count!=null?x.group_count:BC_TARGETS.filter(t=>t.kind==='group').length);
+    tip.textContent='共 '+BC_TARGETS.length+' 个可选对象（好友 '+fc+' · 群 '+gc+'）'
+      +((x.skipped_members||0)>0?'｜已排除 '+x.skipped_members+' 条群成员缓存':'')
+      +' · '+new Date().toLocaleTimeString();
+    const ids=new Set(BC_TARGETS.map(t=>t.id));
+    BC_SEL=new Set([...BC_SEL].filter(i=>ids.has(i)));
+    bcRenderTargets();
+  }).catch(e=>{tip.textContent='读取失败：'+e;});
+}
+function bcRefreshTargets(){
+  // 强制重读微信库（加了好友/退了群立刻可见）
+  const tip=bcEl('bc_loading');tip.textContent='正在重新读取微信通讯录…';
+  fetch('/api/broadcast/targets?fresh=1').then(r=>r.json()).then(x=>{
+    if(!x.ok){tip.textContent='读取失败：'+(x.error||'未知错误');return;}
+    BC_TARGETS=x.targets||[];
+    const fc=(x.friend_count!=null?x.friend_count:BC_TARGETS.filter(t=>t.kind==='friend').length);
+    const gc=(x.group_count!=null?x.group_count:BC_TARGETS.filter(t=>t.kind==='group').length);
+    tip.textContent='已刷新：共 '+BC_TARGETS.length+' 个（好友 '+fc+' · 群 '+gc+'）'
+      +((x.skipped_members||0)>0?'｜已排除 '+x.skipped_members+' 条群成员缓存':'')
+      +' · '+new Date().toLocaleTimeString();
+    const ids=new Set(BC_TARGETS.map(t=>t.id));
+    BC_SEL=new Set([...BC_SEL].filter(i=>ids.has(i)));
+    bcRenderTargets();
+  }).catch(e=>{tip.textContent='刷新失败：'+e;});
+}
+function bcRenderTargets(){
+  const box=bcEl('bc_targets'),list=bcVisible();
+  if(!BC_TARGETS.length){box.innerHTML='<div style="color:#99a0b5;padding:12px">暂无可选对象，检查微信是否已登录。</div>';bcUpdateCount();return;}
+  if(!list.length){box.innerHTML='<div style="color:#99a0b5;padding:12px">没有匹配的对象。</div>';bcUpdateCount();return;}
+  box.innerHTML=list.map(t=>{
+    const id=esc(t.id);
+    return '<label class="sw" style="display:flex;padding:7px 12px;border-bottom:1px solid #f0f2f8">'
+      +'<input type="checkbox" value="'+id+'" data-bcid="'+id+'" '+(BC_SEL.has(t.id)?'checked':'')+' onchange="bcToggle(this)">'
+      +'<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(t.name||t.id)+'</span>'
+      +'<span style="font-size:11px;color:#fff;background:'+bcTabColor(t.kind)+';border-radius:4px;padding:1px 7px;margin-left:8px;flex:none">'+esc(bcKindLabel(t))+'</span>'
+      +'</label>';
+  }).join('');
+  bcUpdateCount();
+}
+function bcToggle(cb){if(cb.checked)BC_SEL.add(cb.value);else BC_SEL.delete(cb.value);bcUpdateCount();}
+function bcSelectAll(){bcVisible().forEach(t=>BC_SEL.add(t.id));bcRenderTargets();}
+function bcClearSel(){BC_SEL.clear();bcRenderTargets();}
+function bcFileChange(){
+  const inp=bcEl('bc_files');
+  const big=[];
+  Array.from(inp.files||[]).forEach(f=>{
+    if(f.size>200*1024*1024){big.push(f.name);return;}
+    if(!BC_FILES.some(x=>x.name===f.name&&x.size===f.size))BC_FILES.push(f);
+  });
+  inp.value='';
+  bcRenderFiles();
+  if(big.length)alert('以下文件超过 200MB，微信单文件上限 200MB，已跳过：\n'+big.join('\n'));
+}
+function bcRenderFiles(){
+  bcEl('bc_filelist').innerHTML=BC_FILES.length?BC_FILES.map((f,i)=>
+    '<div class="kb-item" style="padding:9px 12px"><div class="ops"><button class="mini ghost" onclick="bcRemoveFile('+i+')">移除</button></div>'
+    +'<span>'+esc(f.name)+' <span style="color:#99a0b5;font-size:12px">'+bcFmtSize(f.size)+'</span></span></div>').join(''):'';
+}
+function bcRemoveFile(i){if(i>=0&&i<BC_FILES.length){BC_FILES.splice(i,1);bcRenderFiles();}}
+function bcInterval(){let v=parseFloat(bcEl('bc_interval').value);if(!isFinite(v))v=5;return Math.min(60,Math.max(2,v));}
+function bcEstimate(n,fileCount){
+  const msgs=n*(fileCount+1);
+  return Math.round(msgs*bcInterval()/60*10)/10;
+}
+function bcPreview(){
+  const n=BC_SEL.size,k=BC_FILES.length,pv=bcEl('bc_preview');
+  pv.style.display='block';
+  if(!n){pv.textContent='还没选发送对象。';return;}
+  pv.textContent='将发送给 '+n+' 个对象，共 '+n*(k+1)+' 条内容（1 条文本 + '+k+' 个文件），预计耗时约 '+bcEstimate(n,k).toFixed(1)+' 分钟。';
+}
+function bcLogAppend(cls,text){BC_LOGS.push({cls:cls,text:text});bcRenderLog();}
+function bcRenderLog(){
+  const box=bcEl('bc_log');
+  if(!BC_LOGS.length){box.innerHTML='<div style="color:#99a0b5;padding:8px 0">还没有日志。</div>';return;}
+  box.innerHTML=BC_LOGS.map(e=>'<div class="ev '+(e.cls||'')+'">'+esc(e.text)+'</div>').join('');
+  box.scrollTop=box.scrollHeight;
+}
+function bcSetProgress(done,total,success,failed){
+  const pct=total>0?Math.min(100,Math.round(done/total*100)):0;
+  bcEl('bc_progress_bar').style.width=pct+'%';
+  bcEl('bc_progress_text').textContent=done+' / '+total+'（成功 '+(success||0)+'，失败 '+(failed||0)+'）';
+}
+function bcReadBase64(f){
+  return new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(String(r.result||'').split(',').pop()||'');r.onerror=()=>rej(r.error||'读取失败');r.readAsDataURL(f);});
+}
+function bcStart(){
+  if(BC_LOADED===false){bcLoadTargets();BC_LOADED=true;}
+  const targets=[...BC_SEL],text=bcEl('bc_text').value,files=BC_FILES.slice();
+  if(!targets.length){alert('请先勾选要发送的对象。');return;}
+  if(!text.trim()&&!files.length){alert('文本和附件都为空，没内容可发。');return;}
+  const interval=bcInterval(),retry=Math.min(3,Math.max(0,parseInt(bcEl('bc_retry').value)||0));
+  const minutes=bcEstimate(targets.length,files.length).toFixed(1);
+  if(!confirm('确认向 '+targets.length+' 个对象群发？发送期间微信窗口会被反复唤起，请不要操作微信。此操作不可撤销。'))return;
+  if(targets.length>50&&!confirm('对象数较多（'+targets.length+' 个），耗时可能超过 '+minutes+' 分钟，确认继续？'))return;
+  BC_LOGS=[];bcRenderLog();bcSetProgress(0,targets.length*(files.length+1),0,0);
+  bcEl('bc_start').disabled=true;
+  bcLogAppend('','正在上传附件…');
+  const uploaded=[];
+  (function next(i){
+    if(i>=files.length)return bcDoStart(targets,text,uploaded,interval,retry);
+    const f=files[i];
+    bcLogAppend('','上传 '+f.name+'（'+bcFmtSize(f.size)+'）…');
+    bcReadBase64(f).then(data=>fetch('/api/broadcast/upload',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:f.name,data:data})}))
+      .then(r=>r.json()).then(x=>{
+        if(!x.ok){bcLogAppend('error','上传失败：'+f.name+' — '+(x.error||'未知错误'));bcEl('bc_start').disabled=false;alert('附件上传失败：'+f.name+'\n'+(x.error||''));return;}
+        bcLogAppend('sent','已上传 '+f.name);uploaded.push({path:x.path,name:x.name||f.name});
+        next(i+1);
+      }).catch(e=>{bcLogAppend('error','上传失败：'+f.name+' — '+e);bcEl('bc_start').disabled=false;alert('附件上传失败：'+f.name+'\n'+e);});
+  })(0);
+}
+function bcDoStart(targets,text,files,interval,retry){
+  fetch('/api/broadcast/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({targets:targets,text:text,files:files,interval:interval,retry:retry})})
+    .then(r=>r.json()).then(x=>{
+      if(!x.ok){bcLogAppend('error','启动失败：'+(x.error||'未知错误'));bcEl('bc_start').disabled=false;alert('启动失败：'+(x.error||'未知错误'));return;}
+      bcLogAppend('','已启动群发，共 '+targets.length+' 个对象');bcEl('bc_stop').disabled=false;bcPoll();
+    }).catch(e=>{bcLogAppend('error','启动失败：'+e);bcEl('bc_start').disabled=false;alert('启动失败：'+e);});
+}
+function bcPoll(){
+  if(BC_POLL)clearTimeout(BC_POLL);
+  const tick=()=>{
+    fetch('/api/broadcast/state').then(r=>r.json()).then(x=>{
+      if(!x.ok)return;
+      BC_STATE=x.state||{};const s=BC_STATE;
+      const total=s.total||0,done=s.done||0;
+      bcSetProgress(done,total,s.success||0,s.failed||0);
+      BC_LOGS=(x.logs||[]).map(l=>{
+        const who=l.target?('['+l.target+'] '):'';
+        const ts=l.t?l.t+' ':'';
+        return {cls:l.ok?'sent':'error',text:ts+who+(l.text||'')};
+      });
+      bcRenderLog();
+      if(!s.running){
+        bcEl('bc_start').disabled=false;bcEl('bc_stop').disabled=true;
+        alert('群发结束：成功 '+(s.success||0)+'，失败 '+(s.failed||0));
+        return;
+      }
+      BC_POLL=setTimeout(tick,1500);
+    }).catch(()=>{BC_POLL=setTimeout(tick,3000);});
+  };
+  tick();
+}
+function bcStop(){
+  bcLogAppend('','正在停止…');
+  fetch('/api/broadcast/stop',{method:'POST'}).then(r=>r.json()).then(x=>{
+    if(!x.ok)bcLogAppend('error','停止请求失败：'+(x.error||''));
+  }).catch(e=>bcLogAppend('error','停止请求失败：'+e));
+}
+function bcExport(){
+  const lines=BC_LOGS.length?BC_LOGS.map(e=>e.text):['（本次没有记录）'];
+  const head='群发记录 '+new Date().toLocaleString()+'\n';
+  const blob=new Blob([head+lines.join('\n')],{type:'text/plain;charset=utf-8'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='群发记录_'+new Date().toISOString().replace(/[:.]/g,'-').slice(0,19)+'.txt';
+  document.body.appendChild(a);a.click();
+  setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},1000);
+}
+document.querySelector('.tab[data-t="bc"]').addEventListener('click',function(){if(!BC_LOADED){bcLoadTargets();BC_LOADED=true;}});
+bcRenderLog();
 </script></body></html>

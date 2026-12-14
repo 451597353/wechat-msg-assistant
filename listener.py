@@ -149,8 +149,17 @@ def is_echo(username, text):
 
 
 def quick_send(text, username):
-    from wechatauto.guia import quick_send as _send
-    return _send(text, username)
+    """自动回复发送。
+
+    必须复用 broadcast 里的全局 WeChatGUI 单例：wechatauto 的便捷函数
+    quick_send 每次都会新建 WeChatGUI，而同一进程里出现两个实例时，
+    第二次初始化会触发段错误（实测）。群发与自动回复共用同一个实例，
+    再由 broadcast.SEND_LOCK 串行化，才不会互相抢窗口或崩进程。
+    """
+    import broadcast
+    with broadcast.SEND_LOCK:
+        gui = broadcast._get_gui()
+        return gui.send_msg(text, username)
 
 
 def worker_loop():

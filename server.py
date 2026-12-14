@@ -6,8 +6,8 @@
 """
 import io, json, msvcrt, os, socket, sys, threading, time, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, unquote
-import core, listener
+from urllib.parse import urlparse, unquote, parse_qs
+import core, listener, broadcast
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 PAGE = os.path.join(BASE, "page.html")
@@ -106,6 +106,14 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "port": ACTIVE_PORT, "preferred": PORT})
         elif p == "/api/groups":
             self._json({"ok": True, "groups": list_groups()})
+        elif p == "/api/broadcast/targets":
+            # 默认走 30s 缓存；带 ?fresh=1 强制重读微信数据库
+            qs = parse_qs(urlparse(self.path).query)
+            want_fresh = str((qs.get("fresh") or [""])[0]).lower() in ("1", "true", "yes")
+            self._json(broadcast.list_targets_cached(0 if want_fresh else 30))
+        elif p == "/api/broadcast/state":
+            st, logs = broadcast.state_snapshot()
+            self._json({"ok": True, "state": st, "logs": logs})
         else:
             self._json({"error": "not found"}, 404)
 
@@ -173,6 +181,15 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
                 self._json({"ok": True})
+            elif p == "/api/broadcast/upload":
+                self._json(broadcast.save_upload(d.get("name"), d.get("data")))
+            elif p == "/api/broadcast/start":
+                self._json(broadcast.start(
+                    d.get("targets") or [], d.get("text") or "",
+                    d.get("files") or [], d.get("interval") or 5, d.get("retry") or 0,
+                ))
+            elif p == "/api/broadcast/stop":
+                self._json(broadcast.stop())
             else:
                 self._json({"error": "not found"}, 404)
         except Exception as e:

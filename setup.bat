@@ -60,10 +60,10 @@ powershell -NoProfile -Command "Get-Process pythonw -ErrorAction SilentlyContinu
 rem ---------- 1. copy source files from repo alongside ----------
 echo   [2/5] Copying program files ...
 set "SRC=%~dp0"
-for %%F in (core.py listener.py server.py page.html) do (
-    if not exist "%DST%\%%F" (
-        if exist "%SRC%%%F" copy /y "%SRC%%%F" "%DST%\%%F" >nul
-    )
+rem Always overwrite py/html: upgrades must ship new code.
+rem data\ is NOT in this list, so user config/data always survives.
+for %%F in (core.py listener.py server.py page.html broadcast.py) do (
+    if exist "%SRC%%%F" copy /y "%SRC%%%F" "%DST%\%%F" >nul
 )
 if not exist "%DST%\app.ico" (
     if exist "%SRC%assets\app.ico" copy /y "%SRC%assets\app.ico" "%DST%\app.ico" >nul
