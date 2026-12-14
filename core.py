@@ -26,6 +26,12 @@ DEFAULT_CONFIG = {
     "persona": "你是一个专业的客服助手。请根据客户的问题，用自然、友好的语气简短回复。",
     "reply_instructions": "只输出要发送的正文，不用 Markdown，不用引号包裹整段回复。",
     "auto_send": False,
+    # 决策解释（「我为什么这么回」）要**额外调一次模型**，每条消息 600~800 token。
+    # 纯展示用，不影响回复质量，所以默认关：想省额度就一直关着，
+    # 想看 AI 的判断依据时在设置页勾上即可。
+    "explain_enabled": False,
+    # 解释专用模型（留空 = 跟主模型一样）。填个便宜的小模型能再省一大截。
+    "explain_model": "",
     "exclude_names": ["公众号", "服务号", "订阅号消息", "腾讯新闻", "文件传输助手",
                       "微信团队", "微信支付", "折叠的聊天"],
     # 群聊：默认关闭；只认白名单，名单为空=任何群都不回复
@@ -790,7 +796,6 @@ def explain_reply(question, history=None, reply="", cfg=None, scope=None,
         "严格按 JSON 输出，不要 markdown 代码块，字段如下：\n"
         '{"basis":"一句，我依据什么（看到了什么、用了什么资料）",'
         '"judge":"一句，我怎么判断对方的意图、为什么定这个语气",'
-        '"full":"两三句，把依据和判断连起来讲清楚，说明这个回复是从哪来的",'
         '"alt":"一句，我考虑过但没选的另一种回法，以及为什么不选它（确实没有就留空字符串）",'
         '"source":"kb 或 persona 或 context 或 none，这次主要靠什么"}'
     )
@@ -803,10 +808,23 @@ def explain_reply(question, history=None, reply="", cfg=None, scope=None,
         "我最终回复的是：" + str(reply or "")[:600],
     ]))
 
+    # 解释允许单独指定模型：填了就 copy 一份 cfg 换模型，不影响主回复。
+    # 这是最省额度的一档——用 glm-4-flash 这类小模型写解释，成本能降 80% 以上。
+    call_cfg = cfg
+    ex_model = str(cfg.get("explain_model") or "").strip()
+    if ex_model and ex_model != str(cfg.get("model") or "").strip():
+        call_cfg = dict(cfg)
+        call_cfg["model"] = ex_model
+        # 小模型不需要那么长的输出，砍一半上限
+        try:
+            call_cfg["max_tokens"] = min(int(cfg.get("max_tokens") or 800), 400)
+        except (TypeError, ValueError):
+            call_cfg["max_tokens"] = 400
+
     raw = call_llm([
         {"role": "system", "content": sys_p},
         {"role": "user", "content": user_p},
-    ], cfg, timeout=timeout, retries=1)
+    ], call_cfg, timeout=timeout, retries=1)
 
     out = _parse_explain(raw)
     out["kb_desc"] = kb_desc

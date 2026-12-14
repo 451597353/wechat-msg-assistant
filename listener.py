@@ -125,7 +125,14 @@ def _spawn_explain(question, hist, reply, cfg, scope, display, rid, trace):
     """后台生成「AI 为什么这么回」，完成后补一条 explain 事件。
 
     独立线程，不阻塞消息主循环；失败只记日志，不影响回复与发送。
+
+    **默认不生成**：解释要额外调一次模型（每条 600~800 token），纯展示用途、
+    跟回复质量无关，所以由 ``explain_enabled`` 开关控制，默认 False。
+    关掉时这里直接返回，线程都不起，一次 API 都不发。
     """
+    if not cfg.get("explain_enabled"):
+        return None
+
     def run():
         try:
             ex = core.explain_reply(

@@ -431,6 +431,7 @@ hr{border:0;border-top:1px solid var(--line-2);margin:16px 0}
     <div class="topbar">
       <button id="btn" class="pillbtn" onclick="toggle()">启动监听</button>
       <label class="sw" style="margin-left:2px"><input type="checkbox" id="autosend"> 自动发送</label>
+      <label class="sw" title="开启后每条消息会额外调一次模型来写「我为什么这么回」，约多花 600~800 token"><input type="checkbox" id="explainon"> 决策解释</label>
       <span class="pill"><span class="dot" id="dot"></span><span id="status">未启动</span></span>
       <span class="grow"></span>
       <button class="ghost mini" onclick="clearFeed()">清空记录</button>
@@ -875,10 +876,10 @@ function renderDetail() {
         + '<div class="wc">'
         + (ex.basis ? '<div class="wline"><span class="tag">依据</span><span class="tx">' + esc(ex.basis) + '</span></div>' : '')
         + (ex.judge ? '<div class="wline"><span class="tag">判断</span><span class="tx">' + esc(ex.judge) + '</span></div>' : '')
-        + '<div class="wmore">'
-        + (ex.full ? '<span class="lab">完整说明</span>' + esc(ex.full) : '')
-        + (ex.alt ? '<span class="alt"><span class="lab">考虑过但没选</span>' + esc(ex.alt) + '</span>' : '')
-        + '</div>'
+        // 「完整说明」不再显示：它只是把依据和判断换个说法重讲一遍，信息量为零，
+        // 还白花 token。只留「考虑过但没选」，那才是真有增量的部分。
+        + (ex.alt ? '<div class="wmore"><span class="alt"><span class="lab">考虑过但没选</span>'
+          + esc(ex.alt) + '</span></div>' : '')
         + '<div class="steps">' + steps.join('') + '</div>'
         + '</div></div>';
     } else {
