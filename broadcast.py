@@ -393,10 +393,23 @@ def _send_one_locked(target_name, target_id, text, files):
 
     # 会话定位依据：优先用名称（UIA 按会话名搜索打开）；
     # 文件传输助手在 UIA 里只认中文名「文件传输助手」，用 wxid 打不开。
+    #
+    # 同理：**绝对不能拿 wxid 去当会话名**。微信搜索框按 wxid 搜不到任何会话，
+    # 只会命中搜索兜底路径（光标跳到搜索框、粘 wxid、OCR 识别、失败重试 3 轮），
+    # 界面上就是「搜索框先出现 wxid_xxx，过几秒才变成昵称」。名称缺失时补查一次。
     if target_id == "filehelper":
         who = "文件传输助手"
     else:
-        who = target_name or target_id
+        who = str(target_name or "").strip()
+        if not who:
+            try:
+                import server                      # 复用共享实例，不重新解密钥
+                db = server.get_db()
+                who = (db.get_nickname(target_id) or "") if db else ""
+            except Exception:
+                who = ""
+            if not who or who == target_id:
+                who = target_id
     problems = []
 
     # 进入这条之前若已请求停止，一步都不做

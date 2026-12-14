@@ -286,18 +286,35 @@ def is_echo(username, text):
     return False
 
 
-def quick_send(text, username):
+def quick_send(text, username, nickname=""):
     """自动回复发送。
 
     必须复用 broadcast 里的全局 WeChatGUI 单例：wechatauto 的便捷函数
     quick_send 每次都会新建 WeChatGUI，而同一进程里出现两个实例时，
     第二次初始化会触发段错误（实测）。群发与自动回复共用同一个实例，
     再由 broadcast.SEND_LOCK 串行化，才不会互相抢窗口或崩进程。
+
+    注意 nickname：GUI 层是靠「点侧栏 / 往搜索框打字」找会话的，
+    而微信搜索框按 **wxid 搜不到任何会话** —— 传 wxid 进去会命中搜索
+    兜底路径：光标自己跳到搜索框、把 wxid 粘进去、再 OCR 截图识别，
+    什么都搜不到就重试 3 轮，整个过程要好几秒，界面上看就是
+    「搜索框先出现 wxid_xxx，过一会才变成昵称」。
+    所以这里优先传昵称/备注，找不到会话时再退回 username。
     """
     import broadcast
-    with broadcast.SEND_LOCK:
-        gui = broadcast._get_gui()
-        return gui.send_msg(text, username)
+    who = str(nickname or "").strip()
+    try:
+        with broadcast.SEND_LOCK:
+            gui = broadcast._get_gui()
+            if who:
+                r = gui.send_msg(text, who)
+                # 昵称搜不到（重名、改过备注）时，别直接失败，退回 wxid 再试一次
+                if getattr(r, "ok", False):
+                    return r
+                core.log_ai_error("发送回退", "按昵称 %r 发送失败，改用 %r" % (who, username))
+            return gui.send_msg(text, username)
+    except Exception:
+        raise
 
 
 def worker_loop():
@@ -491,7 +508,9 @@ def worker_loop():
 
                 if cfg.get("auto_send"):
                     try:
-                        quick_send(reply, username)
+                        # 传 display（昵称/备注）而不是 username：GUI 层要拿它
+                        # 去搜会话，wxid 在微信搜索框里搜不到任何东西。
+                        quick_send(reply, username, nickname or display)
                         remember_echo(username, reply)
                         stat("sent")
                         ev(type="sent", **{"from": display, "rid": rid, "content": reply[:200]})
