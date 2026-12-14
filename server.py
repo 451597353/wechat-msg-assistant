@@ -301,11 +301,57 @@ def _find_running_instance_port():
     return None
 
 
+# ---------- 共享 WeChatDB 实例 ----------
+# WeChatDB() 构造一次约 2.7 秒，几乎全花在 _load_or_extract_keys：
+# 21 个库逐个读页1做 HMAC 校验，必要时还要扫微信进程内存。
+# 之前 list_contacts() / list_groups() 每次都新建一个，导致 /api/contacts
+# 固定慢 2.7 秒 —— 前端要等它返回才能建立「wxid → 昵称」映射，
+# 这 2.7 秒里消息只能显示 wxid，然后就出现「先 wxid 后 Agga」。
+#
+# 修法：全进程共用一个实例。监听器启动时建好就传进来，
+# 设置页查询直接复用，不再重复解密钥。
+_DB = [None]
+_DB_LOCK = threading.Lock()
+
+
+def get_db():
+    """拿共享的 WeChatDB；没有就建一个并留住。失败返回 None。
+
+    只建一次：同时来多个请求时，第一个建，其余在锁外等它建完直接复用，
+    不会重复花 2.7 秒。构造放在锁外做，避免阻塞监听器 set_db()。
+    """
+    db = _DB[0]
+    if db is not None:
+        return db
+    with _DB_LOCK:                 # 只有「还没建」时才抢锁
+        db = _DB[0]
+        if db is not None:         # 抢到锁时别人已经建好了
+            return db
+        try:
+            from wechatauto import WeChatDB
+            _DB[0] = WeChatDB()
+        except Exception as e:
+            try:
+                core.log_ai_error("get_db 失败", repr(e))
+            except Exception:
+                pass
+            return None
+        return _DB[0]
+
+
+def set_db(db):
+    """监听器造好 db 后调这个，后续查询直接复用，省掉 2.7 秒。"""
+    with _DB_LOCK:
+        if db is not None:
+            _DB[0] = db
+
+
 def list_groups():
     """只读本机微信库，返回群列表；读不到返回空列表，不让设置页崩。"""
     try:
-        from wechatauto import WeChatDB
-        db = WeChatDB()
+        db = get_db()
+        if db is None:
+            return []
         out = []
         for g in (db.get_groups() or []):
             gid = str(g.get("username") or "")
@@ -326,8 +372,9 @@ _SYS_CONTACTS = {"filehelper", "floatbottle", "medianote", "tmessage", "qqmail",
 def list_contacts():
     """只读本机微信通讯录，返回全部好友（含从未聊过的），备注优先显示。"""
     try:
-        from wechatauto import WeChatDB
-        db = WeChatDB()
+        db = get_db()
+        if db is None:
+            return []
         conn = db._contact_conn()          # 通讯录表，非会话表
         if not conn:
             return []

@@ -306,6 +306,13 @@ def worker_loop():
         from wechatauto import WeChatDB
         from wechatauto.db import Listener
         db = WeChatDB()
+        # 把实例交给 server 共享：设置页查通讯录/群列表时直接复用，
+        # 不用再 new 一个（构造一次 2.7 秒，全花在重复解密钥上）。
+        try:
+            import server
+            server.set_db(db)
+        except Exception:
+            pass
         try:
             SELF_WXID = db.wxid or (db.get_self_info() or {}).get("username", "") or ""
         except Exception:
