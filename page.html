@@ -272,6 +272,72 @@ hr{border:0;border-top:1px solid var(--line-2);margin:16px 0}
 .kv b{color:var(--text-2);font-weight:600}
 .muted{color:var(--text-3);font-style:italic}
 
+/* 解释块：依据 + 判断（默认两行），点开看全文 */
+.whybox{
+  border:1px solid var(--line);border-radius:var(--r);overflow:hidden;
+  background:var(--panel);margin-bottom:12px;max-width:min(780px,94%);
+}
+.whybox .wh{
+  padding:9px 13px;background:var(--think-soft);display:flex;align-items:center;gap:8px;
+  cursor:pointer;user-select:none;
+}
+.whybox .wh .ic{color:var(--think);font-size:13px}
+.whybox .wh .tt{font-size:12.5px;font-weight:600;color:var(--think);flex:1}
+.whybox .wh .ar{font-size:10px;color:var(--think);transition:transform .18s}
+.whybox.collapsed .ar{transform:rotate(-90deg)}
+.whybox .wc{padding:11px 14px 12px}
+.whybox.collapsed .wc{padding:0 14px}
+.whybox.collapsed .wline{display:none}
+.whybox.collapsed .wmore{display:none}
+.wline{
+  display:flex;gap:8px;font-size:12.5px;line-height:1.75;color:var(--text-2);
+  margin-bottom:7px;word-break:break-word;
+}
+.wline:last-child{margin-bottom:0}
+.wline .tag{
+  flex:none;font-size:10.5px;color:var(--think);background:var(--think-soft);
+  border-radius:4px;padding:1px 6px;height:18px;line-height:16px;margin-top:2px;
+}
+.wline .tx{flex:1;min-width:0}
+.wmore{
+  border-top:1px dashed var(--line-2);margin-top:10px;padding-top:9px;
+  font-size:12px;line-height:1.8;color:var(--text-2);
+}
+.wmore .lab{color:var(--text-3);font-size:11px;display:block;margin-bottom:2px}
+.wmore .alt{color:var(--warn);background:var(--warn-soft);border-radius:5px;padding:5px 8px;margin-top:7px;display:block}
+.wsrc{
+  display:inline-block;font-size:10.5px;border-radius:4px;padding:0 5px;margin-left:6px;
+  background:var(--panel-2);color:var(--text-3);border:1px solid var(--line-2);
+}
+
+/* 图片消息 */
+.imgwrap{
+  margin-top:6px;display:inline-block;max-width:260px;cursor:zoom-in;position:relative;
+  border-radius:8px;overflow:hidden;border:1px solid var(--line-2);background:var(--panel-2);
+  line-height:0;
+}
+.imgwrap img{display:block;width:100%;height:auto;max-height:260px;object-fit:cover}
+.imgwrap.loading::after{
+  content:'图片读取中…';position:absolute;inset:0;display:flex;align-items:center;
+  justify-content:center;font-size:12px;color:var(--text-3);line-height:1.5;
+  background:var(--panel-2);
+}
+.imgwrap.fail{cursor:default}
+.imgwrap.fail::after{
+  content:'图片读不出来';position:absolute;inset:0;display:flex;align-items:center;
+  justify-content:center;font-size:12px;color:var(--text-3);line-height:1.5;
+  background:var(--panel-2);
+}
+.imgwrap.loading::after,.imgwrap.fail::after{content:attr(data-tip)}
+.imgthumb{max-width:56px;max-height:40px;border-radius:4px;object-fit:cover;
+  vertical-align:-10px;margin-right:6px;border:1px solid var(--line-2)}
+#lightbox{
+  position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.82);
+  display:none;align-items:center;justify-content:center;padding:40px;cursor:zoom-out;
+}
+#lightbox.on{display:flex}
+#lightbox img{max-width:100%;max-height:100%;border-radius:6px;box-shadow:0 12px 48px rgba(0,0,0,.5)}
+
 /* 状态条 */
 .statusbar{
   height:26px;flex:none;background:var(--panel);border-top:1px solid var(--line);
@@ -643,7 +709,8 @@ function buildThreads(events) {
       rid: e.rid, who: e['from'] || '', username: e.username || '',
       group: !!e.group, direction: e.direction || 'in',
       content: e.content || '', kind: e.kind || '', ts: e.ts || '',
-      thought: null, reply: null, sent: null, thinking: false
+      thought: null, reply: null, sent: null, thinking: false, pendingExplain: null,
+      md5: e.md5 || '', imgState: '', imgErr: ''
     };
     map.set(e.rid, t);
     order.push(e.rid);
@@ -655,8 +722,26 @@ function buildThreads(events) {
     const t = map.get(rid);
     if (e.type === 'thinking') { if (!t.thought) t.thinking = true; }
     else if (e.type === 'thought') { t.thought = e; t.thinking = false; }
+    else if (e.type === 'explain') { t.pendingExplain = e.explain || null; }
     else if (e.type === 'reply') t.reply = e;
+    else if (e.type === 'image_pending') { t.md5 = e.md5 || t.md5; t.imgState = 'loading'; }
+    else if (e.type === 'image') {
+      t.md5 = e.md5 || t.md5;
+      t.imgState = e.error ? 'fail' : 'ok';
+      t.imgErr = e.error || '';
+    }
     else if (e.type === 'sent') t.sent = e;
+  });
+  // explain 是异步补发的，可能比 thought 晚到也可能早到。
+  // thought 缺失时用占位对象接住，否则解释会丢（只挂 explain 不挂 thought 会渲染不出来）。
+  map.forEach(function (t) {
+    if (t.pendingExplain) {
+      if (!t.thought) {
+        t.thought = { type: 'thought', rid: t.rid, from: t.who, scope: t.group ? '群聊' : '默认库',
+          kb_hits: 0, kb_top: 0, kb_questions: [], model: '', history_n: 0, ms: 0 };
+      }
+      if (!t.thought.explain) t.thought.explain = t.pendingExplain;
+    }
   });
   // 只保留对方发来的消息（我方发出的没有思考过程，在记录页看）
   // 按 ts 倒序（新的在前）
@@ -665,8 +750,39 @@ function buildThreads(events) {
     .sort(function (a, b) { return String(b.ts).localeCompare(String(a.ts)); });
 }
 
-function renderStream() {
-  const box = document.getElementById('stream');
+/* ---------- 图片消息 ---------- */
+function isImg(t) { return (t.kind === '图片') || !!t.md5; }
+function imgUrl(t) { return '/api/img?k=' + encodeURIComponent(t.md5 || ''); }
+
+/* 列表里的小缩略图；解码没完成就先不显示，避免出现破图 */
+function thumbOf(t) {
+  if (!isImg(t) || !t.md5 || t.imgState !== 'ok') return '';
+  return '<img class="imgthumb" src="' + imgUrl(t) + '" alt="" '
+    + 'onerror="this.style.display=\'none\'">';
+}
+
+/* 详情里的图：解出来前给「读取中」，失败给「读不出来」，绝不放 XML 原文 */
+function imgBlockOf(t) {
+  if (!isImg(t)) return '';
+  const st = t.imgState || (t.md5 ? 'loading' : 'fail');
+  if (st === 'ok') {
+    return '<div class="imgwrap" onclick="zoomImg(\'' + esc(imgUrl(t)) + '\')">'
+      + '<img src="' + imgUrl(t) + '" alt="图片" '
+      + 'onerror="this.parentNode.className=\'imgwrap fail\';this.parentNode.dataset.tip=\'图片读不出来\';this.remove()">'
+      + '</div>';
+  }
+  const tip = st === 'fail' ? '图片读不出来' : '图片读取中…';
+  return '<div class="imgwrap ' + (st === 'fail' ? 'fail' : 'loading') + '" data-tip="' + tip + '"></div>';
+}
+
+function zoomImg(url) {
+  const lb = document.getElementById('lightbox');
+  if (!lb) return;
+  lb.querySelector('img').src = url;
+  lb.classList.add('on');
+}
+
+function renderStream() {  const box = document.getElementById('stream');
   const cnt = document.getElementById('streamcnt');
   cnt.textContent = THREADS.length + ' 条';
   if (!THREADS.length) {
@@ -684,7 +800,7 @@ function renderStream() {
     return '<div class="srow' + on + '" data-rid="' + esc(t.rid) + '" onclick="pickThread(\'' + esc(t.rid) + '\')">'
       + '<div class="r1"><span class="nm">' + esc(t.who || t.username) + '</span>'
       + gtag + tag + '<span class="ts">' + esc(t.ts) + '</span></div>'
-      + '<div class="r2">' + esc(t.content || '（空）') + '</div></div>';
+      + '<div class="r2">' + thumbOf(t) + esc(isImg(t) ? '［图片］' : (t.content || '（空）')) + '</div></div>';
   }).join('');
 }
 
@@ -714,14 +830,16 @@ function renderDetail() {
 
   let h = '';
 
-  // ① 收到的消息
+  // ① 收到的消息（图片走图片块，不显示压缩后的二进制原文）
+  const body0 = isImg(t) ? imgBlockOf(t) : esc(t.content || '（空）');
   h += '<div class="bub in"><div class="lb">' + esc(t.who || t.username) + ' · ' + esc(t.ts) + '</div>'
-    + '<div class="tx">' + esc(t.content || '（空）') + '</div></div>';
+    + '<div class="tx">' + body0 + '</div></div>';
 
-  // ② 思考块
+  // ② 解释块：AI 为什么这么回（依据 + 判断，默认两行，点开看全文）
   const th = t.thought;
   if (th) {
-    const hasR = !!(th.reasoning && String(th.reasoning).trim());
+    const ex = th.explain || null;
+    const hasEx = !!(ex && (ex.basis || ex.judge || ex.full));
     const steps = [];
     steps.push('<span class="kv">知识库 <b>' + (th.kb_hits || 0) + '</b> 条</span>');
     if (th.kb_top) steps.push('<span class="kv">最高匹配 <b>' + th.kb_top + '%</b></span>');
@@ -729,19 +847,34 @@ function renderDetail() {
     if (th.history_n != null) steps.push('<span class="kv">上下文 <b>' + th.history_n + '</b> 轮</span>');
     if (th.ms) steps.push('<span class="kv">耗时 <b>' + th.ms + 'ms</b></span>');
     if (th.model) steps.push('<span class="kv">模型 <b>' + esc(th.model) + '</b></span>');
-    const kbq = (th.kb_questions || []).length
-      ? '<div style="padding:0 13px 10px"><span class="kv">命中：<b>' + esc((th.kb_questions || []).join(' / ')) + '</b></span></div>' : '';
 
-    h += '<div class="thinkbox" id="thbox">'
-      + '<div class="th" onclick="document.getElementById(\'thbox\').classList.toggle(\'collapsed\')">'
-      + '<span class="ic">✻</span><span class="tt">AI 思考过程</span><span class="ar">▾</span></div>'
-      + '<div class="tc">'
-      + (hasR ? esc(th.reasoning)
-        : '<span class="muted">该模型没有返回思考内容。想看推理链路，请在「模型接口」里换成推理模型（deepseek-reasoner / qwen3 / glm-z1 等）。</span>')
-      + '</div>'
-      + '<div class="steps">' + steps.join('') + '</div>'
-      + kbq
-      + '</div>';
+    if (hasEx) {
+      const SRC = { kb: '知识库', persona: '人设', context: '上下文', none: '常识' };
+      const srcTag = SRC[ex.source] ? '<span class="wsrc">主要依据：' + SRC[ex.source] + '</span>' : '';
+      h += '<div class="whybox" id="whybox">'
+        + '<div class="wh" onclick="document.getElementById(\'whybox\').classList.toggle(\'collapsed\')">'
+        + '<span class="ic">◈</span><span class="tt">我为什么这么回' + srcTag + '</span><span class="ar">▾</span></div>'
+        + '<div class="wc">'
+        + (ex.basis ? '<div class="wline"><span class="tag">依据</span><span class="tx">' + esc(ex.basis) + '</span></div>' : '')
+        + (ex.judge ? '<div class="wline"><span class="tag">判断</span><span class="tx">' + esc(ex.judge) + '</span></div>' : '')
+        + '<div class="wmore">'
+        + (ex.full ? '<span class="lab">完整说明</span>' + esc(ex.full) : '')
+        + (ex.alt ? '<span class="alt"><span class="lab">考虑过但没选</span>' + esc(ex.alt) + '</span>' : '')
+        + '</div>'
+        + '<div class="steps">' + steps.join('') + '</div>'
+        + '</div></div>';
+    } else {
+      const hasR = !!(th.reasoning && String(th.reasoning).trim());
+      h += '<div class="thinkbox" id="thbox">'
+        + '<div class="th" onclick="document.getElementById(\'thbox\').classList.toggle(\'collapsed\')">'
+        + '<span class="ic">✻</span><span class="tt">AI 思考过程</span><span class="ar">▾</span></div>'
+        + '<div class="tc">'
+        + (hasR ? esc(th.reasoning)
+          : '<span class="muted">这一轮没有生成解释（可能解释调用失败或被限流）。</span>')
+        + '</div>'
+        + '<div class="steps">' + steps.join('') + '</div>'
+        + '</div>';
+    }
   } else if (t.thinking) {
     h += '<div class="thinkbox"><div class="th"><span class="ic">✻</span>'
       + '<span class="tt">AI 正在思考…</span></div></div>';
@@ -875,8 +1008,10 @@ function fmt(e){let c='ev '+e.type,h='<span class="t">'+e.ts+'</span>';if(e.from
   if(e.type==='msg')b='【'+(e.direction==='out'?'我方发出':e.direction==='in'?'好友发来':'方向未知')+' / '+esc(e.kind||'消息')+'】 '+esc(e.content);
   else if(e.type==='skip')b='跳过：'+esc(e.reason);
   else if(e.type==='thinking')b='AI 正在思考…';
-  else if(e.type==='thought')b='思考完成（知识库命中 '+(e.kb_hits||0)+' 条 · '+(e.ms||0)+'ms · '+esc(e.model||'')+'）'
-    +(e.reasoning?'\n'+esc(String(e.reasoning).slice(0,220))+(String(e.reasoning).length>220?'…':''):'\n（该模型未返回思考内容）');
+  else if(e.type==='thought')b='思考完成（知识库命中 '+(e.kb_hits||0)+' 条 · '+(e.ms||0)+'ms · '+esc(e.model||'')+'）';
+  else if(e.type==='explain'){const x=e.explain||{};
+    b='为什么这么回\n依据：'+esc(x.basis||'—')+'\n判断：'+esc(x.judge||'—')
+      +(x.alt?'\n没选的方案：'+esc(x.alt):'');}
   else if(e.type==='reply')b='AI 回复：\n'+esc(e.content);
   else if(e.type==='sent')b='已发送：'+esc(e.content);
   else b=esc(e.text||'');
@@ -1111,6 +1246,8 @@ document.querySelectorAll('[data-t="bc"]').forEach(function(el){
   el.addEventListener('click',function(){if(!BC_LOADED){bcLoadTargets();BC_LOADED=true;}});
 });
 bcRenderLog();
-</script></body></html>
-
+</script>
+<div id="lightbox" onclick="this.classList.remove('on');this.querySelector('img').src=''">
+  <img src="" alt="图片预览">
+</div>
 </body></html>

@@ -11,7 +11,7 @@ STATE = {
     "running": False, "api_ok": False, "self_wxid": "", "self_names": [],
     "stats": {"seen": 0, "friend": 0, "self_msg": 0, "unknown_sender": 0,
               "skipped": 0, "echo": 0, "replied": 0, "sent": 0, "errors": 0,
-              "group": 0, "group_skip": 0, "no_at": 0},
+              "group": 0, "group_skip": 0, "no_at": 0, "image": 0},
     "started_at": None,
 }
 LOCK = threading.Lock()
@@ -35,6 +35,115 @@ def stat(k, n=1):
 
 def ev(**kw):
     core.log_event(kw)
+
+
+# 解释生成是后台线程，写事件要串行，避免多线程写同一行 json 交错
+_EV_LOCK = threading.Lock()
+
+
+def _ev_safe(**kw):
+    with _EV_LOCK:
+        core.log_event(kw)
+
+
+# 图片解码是纯读盘 + 一次性的只读内存扫描，但仍然要放后台：
+# 首次找密钥要扫内存（实测 7~90s，取决于命中位置），绝不能卡在消息主循环里。
+def _spawn_image(db, display, rid, username, md5, kind):
+    """后台把图片解出来，完成后补一条 image 事件。
+
+    ``db`` 由调用方显式传入（不回读全局）：消息主循环和图片线程是两条线程，
+    全局变量在这里只会带来竞态，没有任何好处。
+
+    md5 来自消息行的 packed_info（**不是** content —— 图片的 content 是 zstd
+    压缩的二进制块，里面没有可用的 32 位 hex）。
+    """
+    def run():
+        try:
+            import media_img
+            if db is None:
+                _ev_safe(type="image", **{"from": display, "rid": rid, "md5": md5,
+                                          "error": "微信数据库未就绪"})
+                return
+            account = getattr(db, "account", "") or ""
+            acc_dir = getattr(db, "account_dir", "") or ""
+            wxid = getattr(db, "wxid", "") or ""
+            path = media_img.extract(
+                acc_dir, account, wxid, username, md5, key=md5,
+                log=lambda m: core.log_ai_error("图片", str(m)[:300]))
+            if path:
+                _ev_safe(type="image", **{"from": display, "rid": rid, "md5": md5})
+            else:
+                _ev_safe(type="image", **{"from": display, "rid": rid, "md5": md5,
+                                          "error": "本机没有这张图的缓存或无法解密"})
+        except Exception as e:
+            try:
+                core.log_ai_error("图片解码失败", str(e)[:300])
+                _ev_safe(type="image", **{"from": display, "rid": rid, "md5": md5,
+                                          "error": str(e)[:120]})
+            except Exception:
+                pass
+
+    t = threading.Thread(target=run, daemon=True, name="img-" + str(md5)[:8])
+    t.start()
+    return t
+
+
+def _msg_md5(db, msg):
+    """从一条图片消息里抠出图片 md5。
+
+    优先用 packed_info（紧凑二进制，含真正的文件名 md5）；
+    没有就回退到 content —— 但图片的 content 常是 zstd 压缩块，一般抠不到，
+    这时用 db.get_message_row 再取一次原始列。
+    """
+    import re as _re
+    pi = msg.get("packed_info") or msg.get("packed_info_data") or b""
+    ct = msg.get("content") or b""
+    for blob in (pi, ct):
+        if isinstance(blob, str):
+            blob = blob.encode("utf-8", "replace")
+        if not isinstance(blob, (bytes, bytearray)):
+            continue
+        m = _re.search(rb"([0-9a-fA-F]{32})", bytes(blob))
+        if m:
+            return m.group(1).decode().lower()
+    # 回调里没带 packed_info：按 local_id + shard 回去取原始行
+    try:
+        row = db.get_message_row(msg.get("username"), msg.get("local_id"),
+                                 local_type=3, shard=msg.get("shard") or None)
+        if row:
+            for blob in (row.get("packed_info"), row.get("content")):
+                if isinstance(blob, (bytes, bytearray)):
+                    m = _re.search(rb"([0-9a-fA-F]{32})", bytes(blob))
+                    if m:
+                        return m.group(1).decode().lower()
+    except Exception:
+        pass
+    return None
+
+
+def _spawn_explain(question, hist, reply, cfg, scope, display, rid, trace):
+    """后台生成「AI 为什么这么回」，完成后补一条 explain 事件。
+
+    独立线程，不阻塞消息主循环；失败只记日志，不影响回复与发送。
+    """
+    def run():
+        try:
+            ex = core.explain_reply(
+                question, hist, reply, cfg, scope=scope,
+                kb_questions=trace.get("kb_questions") or [],
+                kb_top=trace.get("kb_top", 0))
+            if ex and (ex.get("basis") or ex.get("judge") or ex.get("full")):
+                with _EV_LOCK:
+                    ev(type="explain", **{"from": display, "rid": rid, "explain": ex})
+        except Exception as e:
+            try:
+                core.log_ai_error("解释生成失败", str(e)[:300])
+            except Exception:
+                pass
+
+    t = threading.Thread(target=run, daemon=True, name="explain-" + str(rid))
+    t.start()
+    return t
 
 
 def norm_text(s):
@@ -200,7 +309,7 @@ def worker_loop():
                 ev(type="msg", **{"from": display, "username": username, "sender": sender,
                                   "rid": rid, "group": is_group,
                                   "direction": ("in" if direction is True else ("out" if direction is False else "unknown")),
-                                  "content": content[:300], "kind": msg.get("type", "")})
+                                  "content": content[:2000], "kind": msg.get("type", "")})
 
                 if direction is False:
                     stat("self_msg")
@@ -211,9 +320,20 @@ def worker_loop():
                     ev(type="skip", **{"from": display, "reason": "发送方无法识别，保守跳过"})
                     return
 
-                # 非文本消息（音视频通话、红包、系统提示等）内容是 XML 占位，送 AI 没意义还费额度
+                # 非文本消息：不再一刀切丢掉。图片要展示（后台解码补 image 事件），
+                # 其余类型（语音/红包/系统提示等）仍是 XML 占位，送 AI 没意义还费额度。
                 kind = str(msg.get("type") or "")
                 if kind and kind != "文本":
+                    if kind == "图片":
+                        md5 = _msg_md5(db, msg)
+                        if not md5:
+                            stat("skipped")
+                            ev(type="skip", **{"from": display, "reason": "图片消息取不到 md5"})
+                            return
+                        ev(type="image_pending", **{"from": display, "rid": rid, "md5": md5})
+                        _spawn_image(db, display, rid, username, md5, kind)
+                        stat("image")
+                        return
                     stat("skipped")
                     ev(type="skip", **{"from": display, "reason": "非文本消息（%s）" % kind})
                     return
@@ -287,6 +407,11 @@ def worker_loop():
                     "ms": trace.get("ms", 0),
                 })
                 ev(type="reply", **{"from": display, "rid": rid, "content": reply[:600]})
+
+                # 解释层：放后台线程，绝不阻塞消息处理主循环
+                # （解释要再调一次模型，约 10~20s；同步跑会把后续消息全堵住）
+                _spawn_explain(content, list(history[username]), reply, cfg, scope,
+                               display, rid, trace)
 
                 if cfg.get("auto_send"):
                     try:

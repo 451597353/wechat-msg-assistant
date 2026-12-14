@@ -11,6 +11,10 @@ DATA_DIR = os.environ.get("WXAI_DATA_DIR") or os.path.join(BASE, "data")
 CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
 KB_FILE = os.path.join(DATA_DIR, "knowledge.json")
 EVENT_FILE = os.path.join(DATA_DIR, "events.jsonl")
+# 事件文件上限：read_events() 每次都读全文件，不设上限会越跑越慢。
+# 超过就只保留最后 MAX/2 行（留一半余量，避免每写一条就搬一次文件）。
+EVENT_MAX_BYTES = 6 * 1024 * 1024
+_EVENT_ROTATE_LOCK = threading.Lock()
 os.makedirs(DATA_DIR, exist_ok=True)
 
 DEFAULT_CONFIG = {
@@ -441,12 +445,39 @@ def kb_import(items, replace=False, scope=""):
             "scope_total": len(existing) + added}
 
 
+def _rotate_events():
+    """事件文件超限时裁掉前半部分。
+
+    read_events() 是「读全文件再取尾巴」，文件无限增长会拖慢每次轮询；
+    前端也只显示最近 100 条，老事件留着没用。
+    """
+    try:
+        if os.path.getsize(EVENT_FILE) <= EVENT_MAX_BYTES:
+            return
+    except OSError:
+        return
+    with _EVENT_ROTATE_LOCK:
+        try:
+            if os.path.getsize(EVENT_FILE) <= EVENT_MAX_BYTES:
+                return
+            with io.open(EVENT_FILE, "r", encoding="utf-8", errors="replace") as f:
+                lines = f.readlines()
+            keep = lines[len(lines) // 2:]
+            tmp = EVENT_FILE + ".tmp"
+            with io.open(tmp, "w", encoding="utf-8") as f:
+                f.writelines(keep)
+            os.replace(tmp, EVENT_FILE)
+        except Exception:
+            pass
+
+
 def log_event(ev):
     ev = dict(ev)
     ev.setdefault("ts", time.strftime("%H:%M:%S"))
     try:
         with io.open(EVENT_FILE, "a", encoding="utf-8") as f:
             f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+        _rotate_events()
     except Exception:
         pass
     return ev
@@ -720,6 +751,106 @@ def ai_reply(question, history=None, cfg=None, scope=None, want_trace=False):
         "ms": int((time.time() - t0) * 1000),
     }
     return text, trace
+
+
+def explain_reply(question, history=None, reply="", cfg=None, scope=None,
+                  kb_questions=None, kb_top=0, timeout=45):
+    """生成「AI 为什么这么回」的第一人称解释。
+
+    注意：这不是模型的 reasoning_content（内心草稿），而是回复完成之后，
+    让模型复盘自己刚才那一轮决策，输出结构化解释，供用户核对。
+
+    返回 dict：
+      basis    依据（一句，我看到/用到了什么）
+      judge    判断（一句，我怎么理解对方、为什么这样定调）
+      full     完整说明（多段，点开看）
+      alt      考虑过但没选的方案（可能为空）
+      source   依据来源：kb（知识库）/ persona（人设）/ context（上下文）/ none
+    """
+    cfg = cfg or load_config()
+    kb_questions = list(kb_questions or [])
+    hist_lines = []
+    for m in (history or [])[-8:]:
+        hist_lines.append("%s：%s" % (m.get("sender", "对方"), str(m.get("content", ""))[:200]))
+
+    persona = str(cfg.get("persona") or "").strip()
+    rules = str(cfg.get("reply_instructions") or "").strip()
+
+    if kb_questions:
+        kb_desc = "命中了知识库 %d 条，最相关的是：「%s」（相似度 %d%%）" % (
+            len(kb_questions), kb_questions[0], kb_top)
+    else:
+        kb_desc = "没有命中任何知识库条目"
+
+    sys_p = (
+        "你是这个微信账号背后的 AI。刚刚你已经回复完一条消息，现在要向用户解释"
+        "「我为什么这么回」。\n"
+        "用第一人称「我」说话，语气平实、像在跟人交代自己的判断过程，不要用术语，"
+        "不要复述回复原文，不要说「作为AI」这类话。\n"
+        "严格按 JSON 输出，不要 markdown 代码块，字段如下：\n"
+        '{"basis":"一句，我依据什么（看到了什么、用了什么资料）",'
+        '"judge":"一句，我怎么判断对方的意图、为什么定这个语气",'
+        '"full":"两三句，把依据和判断连起来讲清楚，说明这个回复是从哪来的",'
+        '"alt":"一句，我考虑过但没选的另一种回法，以及为什么不选它（确实没有就留空字符串）",'
+        '"source":"kb 或 persona 或 context 或 none，这次主要靠什么"}'
+    )
+    user_p = "\n".join(filter(None, [
+        "对方发来：" + str(question or "")[:800],
+        ("最近的对话：\n" + "\n".join(hist_lines)) if hist_lines else "",
+        "资料情况：" + kb_desc,
+        ("我的人设设定：" + persona[:400]) if persona else "",
+        ("我的回复要求：" + rules[:400]) if rules else "",
+        "我最终回复的是：" + str(reply or "")[:600],
+    ]))
+
+    raw = call_llm([
+        {"role": "system", "content": sys_p},
+        {"role": "user", "content": user_p},
+    ], cfg, timeout=timeout, retries=1)
+
+    out = _parse_explain(raw)
+    out["kb_desc"] = kb_desc
+    return out
+
+
+def _parse_explain(raw):
+    """从模型输出里抠出 JSON，容错处理各种脏格式。"""
+    empty = {"basis": "", "judge": "", "full": "", "alt": "", "source": "none"}
+    s = str(raw or "").strip()
+    if not s:
+        return empty
+    # 去掉 ```json ``` 包裹
+    s = re.sub(r"^```[a-zA-Z]*\s*", "", s)
+    s = re.sub(r"\s*```$", "", s).strip()
+    # 抠第一个 { 到最后一个 }
+    i, j = s.find("{"), s.rfind("}")
+    if i >= 0 and j > i:
+        s = s[i:j + 1]
+    try:
+        d = json.loads(s)
+    except Exception:
+        # 解析不出来就把原文塞进 full，至少不丢信息
+        return {"basis": "", "judge": "", "full": str(raw)[:800], "alt": "", "source": "none"}
+    if not isinstance(d, dict):
+        return empty
+
+    def pick(*keys):
+        for k in keys:
+            v = d.get(k)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+        return ""
+
+    src = pick("source").lower()
+    if src not in ("kb", "persona", "context", "none"):
+        src = "none"
+    return {
+        "basis": pick("basis", "依据")[:300],
+        "judge": pick("judge", "判断")[:300],
+        "full": pick("full", "detail", "说明")[:1500],
+        "alt": pick("alt", "alternative", "备选")[:300],
+        "source": src,
+    }
 
 
 def test_connection():

@@ -62,7 +62,7 @@ echo   [2/5] Copying program files ...
 set "SRC=%~dp0"
 rem Always overwrite py/html: upgrades must ship new code.
 rem data\ is NOT in this list, so user config/data always survives.
-for %%F in (core.py listener.py server.py desktop.py page.html broadcast.py) do (
+for %%F in (core.py listener.py server.py desktop.py page.html broadcast.py media_img.py) do (
     if exist "%SRC%%%F" copy /y "%SRC%%%F" "%DST%\%%F" >nul
 )
 if not exist "%DST%\app.ico" (

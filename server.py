@@ -7,7 +7,7 @@
 import io, json, msvcrt, os, socket, sys, threading, time, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, unquote, parse_qs
-import core, listener, broadcast
+import core, listener, broadcast, media_img
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 PAGE = os.path.join(BASE, "page.html")
@@ -103,6 +103,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "contacts": list_contacts()})
         elif p == "/api/state":
             self._json({"state": listener.state(), "events": core.read_events(100)})
+        elif p == "/api/img":
+            self._serve_img(urlparse(self.path).query)
         elif p == "/api/health":
             self._json({"ok": True, "port": ACTIVE_PORT, "preferred": PORT})
         elif p == "/api/groups":
@@ -117,6 +119,37 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "state": st, "logs": logs})
         else:
             self._json({"error": "not found"}, 404)
+
+    def _serve_img(self, query):
+        """按 md5 返回本地已解密的图片；没有就给占位 SVG。
+
+        只服务 data/img 下已落盘的文件，key 必须严格是 32 位 hex，
+        不做任意路径拼接——避免被构造成目录穿越。
+        """
+        import re as _re
+        qs = parse_qs(query)
+        key = str((qs.get("k") or [""])[0]).lower()
+        if not _re.fullmatch(r"[0-9a-f]{32}", key):
+            b, ctype = media_img.placeholder_svg("无效的图片标识").encode("utf-8"), "image/svg+xml"
+        else:
+            path = media_img.cached_path(key)
+            if path:
+                try:
+                    b = io.open(path, "rb").read()
+                    ctype = {".jpg": "image/jpeg", ".png": "image/png",
+                             ".gif": "image/gif", ".webp": "image/webp"}.get(
+                        os.path.splitext(path)[1].lower(), "image/jpeg")
+                except OSError:
+                    b, ctype = media_img.placeholder_svg("读取失败").encode("utf-8"), "image/svg+xml"
+            else:
+                # 还没解出来：返回占位并让前端别长缓存，解好后刷新即可见
+                b, ctype = media_img.placeholder_svg("图片读取中").encode("utf-8"), "image/svg+xml"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(b)))
+        self.send_header("Cache-Control", "no-cache" if ctype == "image/svg+xml" else "max-age=86400")
+        self.end_headers()
+        self.wfile.write(b)
 
     def do_POST(self):
         p = urlparse(self.path).path
