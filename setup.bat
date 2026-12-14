@@ -62,7 +62,7 @@ echo   [2/5] Copying program files ...
 set "SRC=%~dp0"
 rem Always overwrite py/html: upgrades must ship new code.
 rem data\ is NOT in this list, so user config/data always survives.
-for %%F in (core.py listener.py server.py page.html broadcast.py) do (
+for %%F in (core.py listener.py server.py desktop.py page.html broadcast.py) do (
     if exist "%SRC%%%F" copy /y "%SRC%%%F" "%DST%\%%F" >nul
 )
 if not exist "%DST%\app.ico" (
@@ -131,10 +131,10 @@ if not exist "%DST%\Lib\site-packages\pip" (
 
 rem ---------- 5. install dependencies ----------
 echo   [5/5] Installing dependencies (may take a few minutes) ...
-"%DST%\python.exe" -m pip install --upgrade "wechatauto-replica>=1.3.0.2" "pywin32>=312" "opencv-python>=5.1.0.95" -i %MIRROR_1% --no-warn-script-location 2>nul
+"%DST%\python.exe" -m pip install --upgrade "wechatauto-replica>=1.3.0.2" "pywin32>=312" "opencv-python>=5.1.0.95" "pywebview>=5.0" -i %MIRROR_1% --no-warn-script-location 2>nul
 if errorlevel 1 (
     echo         Mirror 1 failed, retrying with mirror 2 ...
-    "%DST%\python.exe" -m pip install --upgrade "wechatauto-replica>=1.3.0.2" "pywin32>=312" "opencv-python>=5.1.0.95" -i %MIRROR_2% --no-warn-script-location
+    "%DST%\python.exe" -m pip install --upgrade "wechatauto-replica>=1.3.0.2" "pywin32>=312" "opencv-python>=5.1.0.95" "pywebview>=5.0" -i %MIRROR_2% --no-warn-script-location
     if errorlevel 1 (
         echo   [ERROR] Dependency install failed.
         echo           Run this file again, or check your network / mirror.
@@ -150,7 +150,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$ws = New-Object -ComObject WScript.Shell;" ^
   "$dst = '%DST%';" ^
   "$py = Join-Path $dst 'pythonw.exe';" ^
-  "$app = Join-Path $dst 'server.py';" ^
+  "$app = Join-Path $dst 'desktop.py';" ^
   "$ico = Join-Path $dst 'app.ico';" ^
   "$desk = [Environment]::GetFolderPath('Desktop');" ^
   "$lnk = Join-Path $desk 'MsgAssistant.lnk';" ^
@@ -165,7 +165,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
 
 rem ---------- 7. launch ----------
 echo   Starting MsgAssistant ...
-start "" "%DST%\pythonw.exe" "%DST%\server.py"
+start "" "%DST%\pythonw.exe" "%DST%\desktop.py"
 
 echo.
 echo   ================================================
@@ -173,10 +173,15 @@ echo      DONE
 echo   ================================================
 echo.
 echo   1. A "MsgAssistant" icon is now on your desktop.
-echo   2. Double-click it any time to start.
-echo   3. Your browser opens http://127.0.0.1:8792/
+echo   2. Double-click it any time to open the app window.
+echo   3. The window opens directly - no browser needed.
 echo      - Fill in YOUR OWN API Key / Base URL / Model
 echo      - Import your knowledge base (Excel)
+echo.
+echo   Note: this app needs the Microsoft Edge WebView2 runtime.
+echo   Windows 10/11 usually ships with it. If the window does
+echo   not appear, install it from:
+echo   https://go.microsoft.com/fwlink/p/?LinkId=2124703
 echo.
 echo   Config is stored in: %DST%\data\
 echo.

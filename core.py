@@ -550,7 +550,12 @@ def _net_diag(url):
     return "url = %s\nproxy = %r\ncwd = %s" % (url, proxies, cwd)
 
 
-def call_llm(messages, cfg=None, timeout=90, retries=3):
+def call_llm(messages, cfg=None, timeout=90, retries=3, want_reasoning=False):
+    """调用 OpenAI 兼容 /chat/completions。
+
+    want_reasoning=True 时返回 (文本, 思考过程)，否则只返回文本。
+    思考过程取 reasoning_content（推理模型才有），普通模型返回空串。
+    """
     cfg = cfg or load_config()
     base = normalize_base(cfg.get("api_base"))
     key = str(cfg.get("api_key") or "").strip()
@@ -613,16 +618,48 @@ def call_llm(messages, cfg=None, timeout=90, retries=3):
             raise RuntimeError("网络错误 %s（已重试 %d 次）" % (str(e), retries))
     if data is None:
         raise RuntimeError("网络错误 %s（已重试 %d 次）" % (last_err, retries))
+    text = ""
     for path in (("choices", 0, "message", "content"), ("message", "content"), ("content",)):
         cur = data
         try:
             for k in path:
                 cur = cur[k]
             if isinstance(cur, str) and cur.strip():
-                return cur.strip()
+                text = cur.strip()
+                break
         except Exception:
             continue
-    raise RuntimeError("模型返回空内容")
+    if not text:
+        raise RuntimeError("模型返回空内容")
+    if want_reasoning:
+        return text, _pick_reasoning(data)
+    return text
+
+
+def _pick_reasoning(data):
+    """抽取推理模型的思考过程。
+
+    兼容各家字段名：
+      - DeepSeek-R1 / Qwen3 / GLM-Z1 → choices[0].message.reasoning_content
+      - 部分网关用 reasoning / thinking
+      - 也兼容顶层 message.reasoning_content
+    """
+    cands = []
+    try:
+        msg = (((data or {}).get("choices") or [{}])[0] or {}).get("message") or {}
+    except Exception:
+        msg = {}
+    for src in (msg, (data or {}).get("message") or {}):
+        if not isinstance(src, dict):
+            continue
+        for k in ("reasoning_content", "reasoning", "thinking"):
+            v = src.get(k)
+            if isinstance(v, str) and v.strip():
+                cands.append(v.strip())
+    if not cands:
+        return ""
+    # 取最长的一段，避免拿到空壳
+    return max(cands, key=len)[:4000]
 
 
 def build_system(question, cfg=None, scope=None):
@@ -647,9 +684,16 @@ def build_system(question, cfg=None, scope=None):
     return "\n\n".join(parts)
 
 
-def ai_reply(question, history=None, cfg=None, scope=None):
+def ai_reply(question, history=None, cfg=None, scope=None, want_trace=False):
     """生成回复。history: [{sender:'对方'|'我', content:...}]
-    scope=None 私聊（默认库）；scope="g:<群wxid>" 群聊（默认库+本群库）。"""
+    scope=None 私聊（默认库）；scope="g:<群wxid>" 群聊（默认库+本群库）。
+
+    want_trace=True 时返回 (回复, trace)；trace 含：
+      reasoning  模型真实思考过程（推理模型才有，否则为空）
+      kb_hits    本次检索命中的知识条数与最高分
+      model      模型名
+      ms         耗时毫秒
+    """
     cfg = cfg or load_config()
     system = build_system(question, cfg, scope=scope)
     user_lines = []
@@ -660,7 +704,22 @@ def ai_reply(question, history=None, cfg=None, scope=None):
         {"role": "system", "content": system},
         {"role": "user", "content": "\n".join(user_lines)},
     ]
-    return call_llm(messages, cfg)
+    if not want_trace:
+        return call_llm(messages, cfg)
+
+    t0 = time.time()
+    hits = retrieve(question, scope=scope, top_k=3)
+    text, reasoning = call_llm(messages, cfg, want_reasoning=True)
+    trace = {
+        "reasoning": reasoning,
+        "kb_hits": len(hits),
+        "kb_top": round(max([s for _, s in hits]) * 100) if hits else 0,
+        "kb_questions": [str(h.get("question", ""))[:40] for h, _ in hits[:3]],
+        "model": str(cfg.get("model") or ""),
+        "history_n": len((history or [])[-12:]),
+        "ms": int((time.time() - t0) * 1000),
+    }
+    return text, trace
 
 
 def test_connection():

@@ -24,6 +24,8 @@ SENT_ECHOES = {}
 ECHO_WINDOW = 300
 ECHO_MAX = 30
 POLL_INTERVAL = 1.0
+# 每一轮「收到消息 → 思考 → 回复 → 发送」共用一个 rid，前端据此把事件归组
+_RID_SEQ = [0]
 
 
 def stat(k, n=1):
@@ -193,9 +195,11 @@ def worker_loop():
                 sender = sender_of(db, msg)
                 direction = incoming_of(db, msg, username)
                 is_group = "@chatroom" in username
+                rid = "%s-%d" % (str(int(time.time() * 1000)), _RID_SEQ[0])
+                _RID_SEQ[0] += 1
                 ev(type="msg", **{"from": display, "username": username, "sender": sender,
+                                  "rid": rid, "group": is_group,
                                   "direction": ("in" if direction is True else ("out" if direction is False else "unknown")),
-                                  "group": is_group,
                                   "content": content[:300], "kind": msg.get("type", "")})
 
                 if direction is False:
@@ -259,9 +263,10 @@ def worker_loop():
 
                 # 私聊走默认库；群聊走「默认库 + 本群库」，绝不读其他群
                 scope = ("g:" + username) if is_group else None
-                ev(type="thinking", **{"from": display, "scope": scope or "默认库"})
+                ev(type="thinking", **{"from": display, "rid": rid, "scope": scope or "默认库"})
                 try:
-                    reply = core.ai_reply(content, history[username], cfg, scope=scope)
+                    reply, trace = core.ai_reply(
+                        content, history[username], cfg, scope=scope, want_trace=True)
                 except Exception as e:
                     stat("errors")
                     import traceback as _tb
@@ -269,14 +274,26 @@ def worker_loop():
                     ev(type="error", text="AI 失败: %s" % str(e)[:250])
                     return
                 stat("replied")
-                ev(type="reply", **{"from": display, "content": reply[:600]})
+                ev(type="thought", **{
+                    "from": display,
+                    "rid": rid,
+                    "scope": scope or "默认库",
+                    "reasoning": str(trace.get("reasoning") or "")[:4000],
+                    "kb_hits": trace.get("kb_hits", 0),
+                    "kb_top": trace.get("kb_top", 0),
+                    "kb_questions": trace.get("kb_questions") or [],
+                    "model": trace.get("model", ""),
+                    "history_n": trace.get("history_n", 0),
+                    "ms": trace.get("ms", 0),
+                })
+                ev(type="reply", **{"from": display, "rid": rid, "content": reply[:600]})
 
                 if cfg.get("auto_send"):
                     try:
                         quick_send(reply, username)
                         remember_echo(username, reply)
                         stat("sent")
-                        ev(type="sent", **{"from": display, "content": reply[:200]})
+                        ev(type="sent", **{"from": display, "rid": rid, "content": reply[:200]})
                     except Exception as e:
                         stat("errors")
                         ev(type="error", text="发送失败: %s" % str(e)[:250])

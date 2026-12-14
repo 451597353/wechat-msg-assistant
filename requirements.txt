@@ -8,7 +8,16 @@ pywin32>=312
 # OCR 兜底（发送时定位输入框，找不到控件才用）
 opencv-python>=5.1.0.95
 
-# 说明：wechatauto-replica 的 OCR 兜底需要 ffmpeg.exe。
+# 独立桌面窗口（desktop.py 用，基于系统 WebView2）
+# 会连带安装 pythonnet / clr_loader / proxy_tools / bottle
+pywebview>=5.0
+
+# 说明 1：wechatauto-replica 的 OCR 兜底需要 ffmpeg.exe。
 # 一般走 UIA 时用不到；需要时可装到系统 PATH 或放到程序目录。
 # 下载：https://www.gyan.dev/ffmpeg/builds/
-# 若你已用 setup.bat 一键部署，以上依赖会自动装好，无需手动操作。
+#
+# 说明 2：桌面窗口依赖 Microsoft Edge WebView2 运行时。
+# Windows 10/11 一般已自带；若窗口打不开，从下面地址安装：
+# https://go.microsoft.com/fwlink/p/?LinkId=2124703
+#
+# 说明 3：若你已用 setup.bat 一键部署，以上依赖会自动装好，无需手动操作。

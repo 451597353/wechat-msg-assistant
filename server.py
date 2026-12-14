@@ -15,6 +15,7 @@ PORT = 8792          # 起始端口；被占用时自动向后找
 PORT_TRIES = 20      # 最多向后试 20 个端口
 ACTIVE_PORT = None   # 实际绑定的端口
 SRV = None           # 服务实例，供退出接口关闭
+WINDOW = None        # 桌面窗口对象（desktop.py 注入），供 /api/focus 置顶
 LOCK_FILE = os.path.join(BASE, "data", ".instance.lock")
 _LOCK_FH = None      # 单实例锁文件句柄（进程退出时自动释放）
 
@@ -152,6 +153,17 @@ class Handler(BaseHTTPRequestHandler):
             elif p == "/api/quit":
                 self._json({"ok": True})
                 threading.Thread(target=_shutdown, daemon=True).start()
+            elif p == "/api/focus":
+                # 桌面窗口版：重复启动时把已有窗口拉到前台
+                ok = False
+                try:
+                    if WINDOW is not None:
+                        WINDOW.show()
+                        WINDOW.restore()
+                        ok = True
+                except Exception:
+                    ok = False
+                self._json({"ok": ok})
             elif p == "/api/open-page":
                 try:
                     webbrowser.open("http://127.0.0.1:%d/" % ACTIVE_PORT)
