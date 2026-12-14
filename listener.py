@@ -303,18 +303,22 @@ def quick_send(text, username, nickname=""):
     """
     import broadcast
     who = str(nickname or "").strip()
-    try:
-        with broadcast.SEND_LOCK:
-            gui = broadcast._get_gui()
-            if who:
-                r = gui.send_msg(text, who)
-                # 昵称搜不到（重名、改过备注）时，别直接失败，退回 wxid 再试一次
-                if getattr(r, "ok", False):
-                    return r
-                core.log_ai_error("发送回退", "按昵称 %r 发送失败，改用 %r" % (who, username))
-            return gui.send_msg(text, username)
-    except Exception:
-        raise
+    with broadcast.SEND_LOCK:
+        gui = broadcast._get_gui()
+        if who:
+            r = gui.send_msg(text, who)
+            # 判断成功必须看 status —— WxResponse 是 dict 子类，**没有 .ok 属性**，
+            # 之前写成 getattr(r,'ok',False) 永远拿到 False，于是昵称明明发成功了
+            # 也被当成失败、又退回 wxid 重发一遍 → 对方收到两条一模一样的消息。
+            ok = isinstance(r, dict) and r.get("status") == "成功"
+            if not ok:
+                # 只记日志，**绝不重发**：重发的风险（对方收到两条）远大于收益
+                core.log_ai_error("发送失败", "会话 %r：%s"
+                                  % (who, (r.get("message") if isinstance(r, dict) else r)))
+            return r
+        # 没有昵称才用 wxid。注意：wxid 在微信搜索框里搜不到会话，这条路
+        # 基本必然失败，所以绝不能用它「补发」——那只会让光标再乱跳一遍。
+        return gui.send_msg(text, username)
 
 
 def worker_loop():
@@ -508,10 +512,12 @@ def worker_loop():
 
                 if cfg.get("auto_send"):
                     try:
+                        # 先登记回声再发：发送过程中微信会立刻产生一条「自己发的消息」
+                        # 回调，若不提前登记，那条回调可能被当成新消息再回复一遍。
+                        remember_echo(username, reply)
                         # 传 display（昵称/备注）而不是 username：GUI 层要拿它
                         # 去搜会话，wxid 在微信搜索框里搜不到任何东西。
                         quick_send(reply, username, nickname or display)
-                        remember_echo(username, reply)
                         stat("sent")
                         ev(type="sent", **{"from": display, "rid": rid, "content": reply[:200]})
                     except Exception as e:
