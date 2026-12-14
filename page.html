@@ -956,8 +956,9 @@ function loadConfig(){fetch('/api/config').then(r=>r.json()).then(c=>{
   document.getElementById('api_key').value='';
   document.getElementById('keynoted').textContent=c.api_key_set?('（已保存：'+c.api_key_masked+'）'):'（未设置）';
   document.getElementById('autosend').checked=!!c.auto_send;
+  document.getElementById('explainon').checked=!!c.explain_enabled;
 });}
-function saveConfig(){const d={api_base:document.getElementById('api_base').value.trim(),model:document.getElementById('model').value.trim(),temperature:parseFloat(document.getElementById('temperature').value),max_tokens:parseInt(document.getElementById('max_tokens').value),persona:document.getElementById('persona').value,reply_instructions:document.getElementById('reply_instructions').value,auto_send:document.getElementById('autosend').checked};
+function saveConfig(){const d={api_base:document.getElementById('api_base').value.trim(),model:document.getElementById('model').value.trim(),temperature:parseFloat(document.getElementById('temperature').value),max_tokens:parseInt(document.getElementById('max_tokens').value),persona:document.getElementById('persona').value,reply_instructions:document.getElementById('reply_instructions').value,auto_send:document.getElementById('autosend').checked,explain_enabled:document.getElementById('explainon').checked};
   const k=document.getElementById('api_key').value.trim();if(k)d.api_key=k;
   fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)}).then(r=>r.json()).then(x=>{show('cfgmsg',x.ok,x.ok?'配置已保存':'保存失败：'+x.error);if(x.ok)loadConfig();});}
 function testAI(){show('cfgmsg',true,'正在测试…');fetch('/api/test',{method:'POST'}).then(r=>r.json()).then(x=>show('cfgmsg',x.ok,'连通正常（'+x.ms+'ms）：'+x.reply+(x.error?' | '+x.error:''))).catch(e=>show('cfgmsg',false,'测试失败：'+e));}

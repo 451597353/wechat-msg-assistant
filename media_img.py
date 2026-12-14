@@ -328,11 +328,24 @@ def chat_md5(user):
 
 
 def md5_from_content(content):
-    """从消息正文/XML 里抠出图片 md5（32 位 hex）。"""
+    """从消息 XML 里抠出图片 md5 属性（32 位 hex）。
+
+    **只认 ``md5="..."``**。图片 XML 里 ``aeskey`` / ``cdnthumbaeskey`` 也是
+    32 位 hex 且排在前面，抓第一个会把 aeskey 当文件名，永远找不到文件。
+
+    注意：这个属性是**解密后图像内容**的 md5，不是磁盘文件名。
+    真正要定位文件得用 packed_info 里的名字（见 :func:`extract` 的 file_md5）。
+    """
     if isinstance(content, bytes):
         content = content.decode("utf-8", "replace")
-    m = re.search(r"\b([0-9a-fA-F]{32})\b", str(content or ""))
-    return m.group(1).lower() if m else None
+    s = str(content or "")
+    m = re.search(r'md5\s*=\s*"([0-9a-fA-F]{32})"', s)
+    if m:
+        return m.group(1).lower()
+    # 传进来的本身就是一个裸 md5
+    if re.fullmatch(r"[0-9a-fA-F]{32}", s.strip()):
+        return s.strip().lower()
+    return None
 
 
 def find_files(account_dir, user, md5):
@@ -412,14 +425,17 @@ def cached_path(key):
     return None
 
 
-def extract(account_dir, account, wxid, user, content, key=None, prefer=("original", "mid", "thumb"),
-            log=None):
+def extract(account_dir, account, wxid, user, content=None, key=None,
+            prefer=("original", "mid", "thumb"), log=None, file_md5=None):
     """把一条图片消息解成文件，返回落盘路径。
 
-    ``key`` 是前端/事件用的稳定标识（默认用图片 md5）；命中缓存直接返回。
+    ``file_md5``：**磁盘文件名**的 md5（来自消息行的 packed_info），
+    有它就用它 —— 这是唯一可靠的定位方式。
+    ``content``：消息正文，只在没给 ``file_md5`` 时拿来抠 md5 兜底。
+    ``key``：前端/事件用的稳定标识，默认与 file_md5 一致；命中缓存直接返回。
     失败返回 None（调用方给占位图），**不抛异常**。
     """
-    md5 = md5_from_content(content)
+    md5 = (str(file_md5 or "").strip().lower() or None) or md5_from_content(content)
     if not md5:
         return None
     key = key or md5

@@ -68,7 +68,7 @@ def _spawn_image(db, display, rid, username, md5, kind):
             acc_dir = getattr(db, "account_dir", "") or ""
             wxid = getattr(db, "wxid", "") or ""
             path = media_img.extract(
-                acc_dir, account, wxid, username, md5, key=md5,
+                acc_dir, account, wxid, username, key=md5, file_md5=md5,
                 log=lambda m: core.log_ai_error("图片", str(m)[:300]))
             if path:
                 _ev_safe(type="image", **{"from": display, "rid": rid, "md5": md5})
@@ -89,35 +89,55 @@ def _spawn_image(db, display, rid, username, md5, kind):
 
 
 def _msg_md5(db, msg):
-    """从一条图片消息里抠出图片 md5。
+    """从一条图片消息里抠出**磁盘文件名**的 md5。
 
-    优先用 packed_info（紧凑二进制，含真正的文件名 md5）；
-    没有就回退到 content —— 但图片的 content 常是 zstd 压缩块，一般抠不到，
-    这时用 db.get_message_row 再取一次原始列。
+    这里有个很容易搞错的地方（实测踩过两次）：
+
+    - ``packed_info`` 里那个 32 位 hex 是**磁盘文件名**，
+      落盘路径 ``msg/attach/<会话md5>/<月>/Img/<这个md5>.dat`` 用它。
+    - XML 里的 ``md5="..."`` 属性是**解密后图像内容**的 md5，
+      **不是文件名**，拿它去拼路径永远找不到文件。
+      实测：``66424f1e...dat`` 解出来的图像，其 md5 正好等于 XML 里写的
+      ``f0859a54...`` —— 两者是不同的值。
+    - 而且 XML 里 ``aeskey`` / ``cdnthumbaeskey`` 也是 32 位 hex，还排在前面，
+      瞎抓第一个会拿到 aeskey。
+
+    所以顺序是：packed_info（要文件名）→ 回查原始行 → 最后才用 XML 属性兜底。
     """
     import re as _re
-    pi = msg.get("packed_info") or msg.get("packed_info_data") or b""
-    ct = msg.get("content") or b""
-    for blob in (pi, ct):
+    HEX32 = _re.compile(rb"([0-9a-fA-F]{32})")
+
+    def first_hex(blob):
         if isinstance(blob, str):
             blob = blob.encode("utf-8", "replace")
         if not isinstance(blob, (bytes, bytearray)):
-            continue
-        m = _re.search(rb"([0-9a-fA-F]{32})", bytes(blob))
-        if m:
-            return m.group(1).decode().lower()
-    # 回调里没带 packed_info：按 local_id + shard 回去取原始行
+            return None
+        m = HEX32.search(bytes(blob))
+        return m.group(1).decode().lower() if m else None
+
+    # 1) 回调带的 packed_info：就是文件名，最可靠
+    got = first_hex(msg.get("packed_info") or msg.get("packed_info_data") or b"")
+    if got:
+        return got
+    # 2) 回查原始行再取 packed_info（回调常不带这个字段）
     try:
         row = db.get_message_row(msg.get("username"), msg.get("local_id"),
                                  local_type=3, shard=msg.get("shard") or None)
         if row:
-            for blob in (row.get("packed_info"), row.get("content")):
-                if isinstance(blob, (bytes, bytearray)):
-                    m = _re.search(rb"([0-9a-fA-F]{32})", bytes(blob))
-                    if m:
-                        return m.group(1).decode().lower()
+            got = first_hex(row.get("packed_info"))
+            if got:
+                return got
     except Exception:
         pass
+    # 3) 兜底：XML 的 md5 属性（是内容 md5，多数情况对不上文件名，
+    #    但比什么都没有强，能命中就说明这张图恰好同名）
+    ct = msg.get("content") or b""
+    if isinstance(ct, str):
+        ct = ct.encode("utf-8", "replace")
+    if isinstance(ct, (bytes, bytearray)):
+        m = _re.search(rb'md5\s*=\s*"([0-9a-fA-F]{32})"', bytes(ct))
+        if m:
+            return m.group(1).decode().lower()
     return None
 
 
@@ -313,10 +333,14 @@ def worker_loop():
                 is_group = "@chatroom" in username
                 rid = "%s-%d" % (str(int(time.time() * 1000)), _RID_SEQ[0])
                 _RID_SEQ[0] += 1
+                # 非文本消息的 content 是整段 XML/二进制，写进事件流既没用又占地方；
+                # 前端只显示「［图片］」这类标签，所以事件里也存可读标签。
+                _kind = str(msg.get("type") or "")
+                _shown = content[:2000] if _kind in ("", "文本") else ("[%s]" % _kind)
                 ev(type="msg", **{"from": display, "username": username, "sender": sender,
                                   "rid": rid, "group": is_group,
                                   "direction": ("in" if direction is True else ("out" if direction is False else "unknown")),
-                                  "content": content[:2000], "kind": msg.get("type", "")})
+                                  "content": _shown, "kind": _kind})
 
                 if direction is False:
                     stat("self_msg")
@@ -327,23 +351,28 @@ def worker_loop():
                     ev(type="skip", **{"from": display, "reason": "发送方无法识别，保守跳过"})
                     return
 
-                # 非文本消息：不再一刀切丢掉。图片要展示（后台解码补 image 事件），
-                # 其余类型（语音/红包/系统提示等）仍是 XML 占位，送 AI 没意义还费额度。
+                # 非文本消息：不再一刀切丢掉。
+                # - 图片：要展示（后台解码补 image 事件），**并且要继续走 AI 回复**
+                #   —— 对方发图也是消息，不回复等于失联（实测用户投诉过）。
+                #   送去 AI 的正文换成一句可读描述，不把 XML 糊给模型。
+                # - 其余类型（语音/红包/系统提示等）仍是 XML 占位，送 AI 没意义还费额度。
                 kind = str(msg.get("type") or "")
                 if kind and kind != "文本":
                     if kind == "图片":
                         md5 = _msg_md5(db, msg)
-                        if not md5:
-                            stat("skipped")
-                            ev(type="skip", **{"from": display, "reason": "图片消息取不到 md5"})
-                            return
-                        ev(type="image_pending", **{"from": display, "rid": rid, "md5": md5})
-                        _spawn_image(db, display, rid, username, md5, kind)
-                        stat("image")
+                        if md5:
+                            ev(type="image_pending", **{"from": display, "rid": rid, "md5": md5})
+                            _spawn_image(db, display, rid, username, md5, kind)
+                            stat("image")
+                            # 用可读描述替代 XML，让 AI 知道对方发了张图
+                            content = "[图片]"
+                        else:
+                            content = "[图片]"
+                            ev(type="note", text="图片消息取不到 md5，无法显示原图")
+                    else:
+                        stat("skipped")
+                        ev(type="skip", **{"from": display, "reason": "非文本消息（%s）" % kind})
                         return
-                    stat("skipped")
-                    ev(type="skip", **{"from": display, "reason": "非文本消息（%s）" % kind})
-                    return
 
                 cfg = core.load_config()
                 excluded = [str(x) for x in (cfg.get("exclude_names") or [])]
