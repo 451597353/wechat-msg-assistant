@@ -32,6 +32,14 @@ DEFAULT_CONFIG = {
     "explain_enabled": False,
     # 解释专用模型（留空 = 跟主模型一样）。填个便宜的小模型能再省一大截。
     "explain_model": "",
+    # 图片理解：收到图片时，先探测当前模型是否支持图片输入。
+    #   - 支持  → 把图 base64 一起发过去，AI 真能看懂图里是什么（多花约 1000~1500 token）
+    #   - 不支持 → 不硬塞图（会被网关 400/忽略），改让 AI 礼貌请对方用文字补充
+    # 这个开关只能「关掉看图」，不能「强行打开」——能力是模型给的，探测说了算。
+    "image_vision": True,
+    # 看图专用模型（留空 = 跟主模型一样）。主模型不支持视觉时可以在这里
+    # 填一个支持视觉的模型，图片只走它，文字聊天仍然用主模型（省钱）。
+    "vision_model": "",
     "exclude_names": ["公众号", "服务号", "订阅号消息", "腾讯新闻", "文件传输助手",
                       "微信团队", "微信支付", "折叠的聊天"],
     # 群聊：默认关闭；只认白名单，名单为空=任何群都不回复
@@ -673,6 +681,130 @@ def call_llm(messages, cfg=None, timeout=90, retries=3, want_reasoning=False):
     return text
 
 
+# ---------- 模型能力探测：这个模型能不能看图 ----------
+# 结果按「api_base + model」缓存。探测要发一次 /models 请求，
+# 每条图片消息都查一次太浪费；能力基本不变，缓存一小时足够。
+_VISION_CACHE = {}
+_VISION_LOCK = threading.Lock()
+VISION_TTL = 3600
+
+# 名字里带这些标记的，绝大多数网关都支持图片输入。
+# 只在 /models 查不到能力声明时兜底用——真正说了算的是服务端的 architecture 字段。
+_VISION_HINTS = ("vl", "vision", "4o", "4.1", "omni", "gemini", "claude",
+                 "glm-4v", "glm-5.3", "glm-5.4", "m3", "m4", "kimi-k2", "kimi-k3",
+                 "qwen-3.", "qwen4", "hy4", "step-3", "step-5", "mimo", "deepseek-v4.1")
+
+
+def _model_supports_image(base, key, model):
+    """问网关「这个模型能不能吃图片」。
+
+    返回 (bool, 说明)。判断顺序：
+      1. /models 里该模型的 architecture.input_modalities 含 "image"  → 支持
+      2. 该字段存在但不含 "image"                                    → 不支持（权威否定）
+      3. 字段缺失（老网关）→ 看模型名里的视觉关键字兜底
+    """
+    cache_key = (base, model)
+    now = time.time()
+    with _VISION_LOCK:
+        hit = _VISION_CACHE.get(cache_key)
+        if hit and now - hit[0] < VISION_TTL:
+            return hit[1], hit[2]
+    try:
+        req = urllib.request.Request(base.rstrip("/") + "/models",
+                                     headers={"Authorization": "Bearer " + key})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+    except Exception as e:
+        # 查不了就别硬说支持，宁可走「请对方打字」的保守分支，也不要发出去报错
+        ans = (False, "查不到模型能力（%s），按不支持图片处理" % str(e)[:80])
+        with _VISION_LOCK:
+            _VISION_CACHE[cache_key] = (now, ans[0], ans[1])
+        return ans
+    items = data.get("data") or data.get("models") or []
+    for it in items:
+        if (it.get("id") or "") != model:
+            continue
+        arch = it.get("architecture") or {}
+        mods = arch.get("input_modalities")
+        if isinstance(mods, list):
+            ok = "image" in [str(x).lower() for x in mods]
+            ans = (ok, "模型声明输入模态为 %s" % (",".join(str(x) for x in mods) or "空"))
+        else:
+            low = model.lower()
+            ok = any(h in low for h in _VISION_HINTS)
+            ans = (ok, "网关未声明输入模态，按模型名推断%s" % ("支持" if ok else "不支持"))
+        with _VISION_LOCK:
+            _VISION_CACHE[cache_key] = (now, ans[0], ans[1])
+        return ans
+    ans = (False, "模型列表里没有 %s，按不支持图片处理" % model)
+    with _VISION_LOCK:
+        _VISION_CACHE[cache_key] = (now, ans[0], ans[1])
+    return ans
+
+
+def vision_ready(cfg=None):
+    """返回 (能不能看图, 用哪个模型, 说明)。
+
+    优先用 vision_model（专供看图的小模型），留空就用主模型。
+    主模型不支持但填了 vision_model，也能看图——文字聊天仍走主模型，不多花钱。
+    """
+    cfg = cfg or load_config()
+    if not cfg.get("image_vision"):
+        return False, "", "图片理解已关闭"
+    base = normalize_base(cfg.get("api_base"))
+    key = str(cfg.get("api_key") or "").strip()
+    if not base or not key:
+        return False, "", "未配置 API 地址或 Key"
+    main = str(cfg.get("model") or "").strip()
+    vm = str(cfg.get("vision_model") or "").strip()
+    target = vm or main
+    if not target:
+        return False, "", "未填写模型名称"
+    ok, why = _model_supports_image(base, key, target)
+    return ok, (target if ok else ""), why
+
+
+def describe_image(path, cfg=None, question="", timeout=90):
+    """让视觉模型看一眼图，返回一句客观描述。失败返回空串，绝不抛异常。
+
+    只在「主模型不支持、但配了 vision_model」时用到：
+    先用视觉模型把图转成文字，再把文字塞给主模型，这样文字聊天不必换成贵的模型。
+    """
+    cfg = cfg or load_config()
+    try:
+        ok, model, why = vision_ready(cfg)
+        if not ok:
+            return ""
+        with open(path, "rb") as f:
+            raw = f.read()
+        # 太大的图 base64 后能到几 MB，网关会拒；超过 3MB 直接放弃，
+        # 界面上原图还能看，只是 AI 不解图，不影响使用。
+        if len(raw) > 3 * 1024 * 1024:
+            return ""
+        import base64
+        ext = os.path.splitext(path)[1].lower().lstrip(".") or "jpeg"
+        mime = "image/png" if ext == "png" else ("image/gif" if ext == "gif" else "image/jpeg")
+        b64 = base64.b64encode(raw).decode()
+        call_cfg = dict(cfg)
+        call_cfg["model"] = model
+        try:
+            call_cfg["max_tokens"] = 300
+        except Exception:
+            pass
+        prompt = ("客观描述这张图片里有什么，只写看到的内容：如果是商品就写品类、颜色、文字；"
+                  "如果是截图就写关键文字；如果是人物就写在做什麼。控制在 80 字以内，不要客套。")
+        if question:
+            prompt += "（对方同时问：%s）" % str(question)[:200]
+        messages = [{"role": "user", "content": [
+            {"type": "text", "text": prompt},
+            {"type": "image_url", "image_url": {"url": "data:%s;base64,%s" % (mime, b64)}},
+        ]}]
+        return call_llm(messages, call_cfg, timeout=timeout, retries=1).strip()[:500]
+    except Exception as e:
+        log_ai_error("describe_image 失败", "%r" % (e,))
+        return ""
+
+
 def _pick_reasoning(data):
     """抽取推理模型的思考过程。
 
@@ -699,7 +831,7 @@ def _pick_reasoning(data):
     return max(cands, key=len)[:4000]
 
 
-def build_system(question, cfg=None, scope=None):
+def build_system(question, cfg=None, scope=None, img_blind=False):
     cfg = cfg or load_config()
     hits = retrieve(question, scope=scope, top_k=3)
     greeting = ("你是真人，正在微信群里和大家聊天。请根据群里的问题与聊天记录，像真人一样自然、简短地回复。"
@@ -710,6 +842,15 @@ def build_system(question, cfg=None, scope=None):
         "人设：\n" + str(cfg.get("persona") or ""),
         "回复要求：\n" + str(cfg.get("reply_instructions") or ""),
     ]
+    if img_blind:
+        # 关键：绝对不能装作看见了。告诉他「你真看不到」，并给出自然的应对方式，
+        # 否则模型会顺着「对方发了图」这个信息编造图片内容。
+        parts.append(
+            "重要：对方刚刚发来的是一条图片消息，但你现在看不到图里的内容（你这边没有图片识别能力）。\n"
+            "所以：绝对不要描述、猜测或假装看见了图片里的任何东西，也不要编造图里有什么。\n"
+            "请用一句自然的话请对方用文字说一下，例如「图我这边打不开，你直接说下」「图片没加载出来，你打字跟我说吧」。\n"
+            "语气要像真人，别解释技术原因，别说自己是什么模型或AI。"
+        )
     if hits:
         kb_text = "\n".join(
             "%d. 客户问：%s\n   标准回答：%s" % (i + 1, h.get("question"), h.get("answer"))
@@ -721,9 +862,13 @@ def build_system(question, cfg=None, scope=None):
     return "\n\n".join(parts)
 
 
-def ai_reply(question, history=None, cfg=None, scope=None, want_trace=False):
+def ai_reply(question, history=None, cfg=None, scope=None, want_trace=False,
+             img_blind=False):
     """生成回复。history: [{sender:'对方'|'我', content:...}]
     scope=None 私聊（默认库）；scope="g:<群wxid>" 群聊（默认库+本群库）。
+
+    img_blind=True 表示「这次对方发的是图，但我看不到」，会在系统提示里
+    明确禁止编造图片内容，并要求自然地请对方用文字补充。
 
     want_trace=True 时返回 (回复, trace)；trace 含：
       reasoning  模型真实思考过程（推理模型才有，否则为空）
@@ -732,7 +877,7 @@ def ai_reply(question, history=None, cfg=None, scope=None, want_trace=False):
       ms         耗时毫秒
     """
     cfg = cfg or load_config()
-    system = build_system(question, cfg, scope=scope)
+    system = build_system(question, cfg, scope=scope, img_blind=img_blind)
     user_lines = []
     for m in (history or [])[-12:]:
         user_lines.append("%s：%s" % (m.get("sender", "对方"), str(m.get("content", ""))[:300]))

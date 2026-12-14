@@ -4,7 +4,7 @@
 关键修复：msg["username"] 是「会话对象」，不是发送者。
 必须用 sender_username 与本机 wxid 比对，只处理对方发来的消息。
 """
-import re, time, threading
+import os, re, time, threading
 import core
 
 STATE = {
@@ -357,6 +357,8 @@ def worker_loop():
                 #   送去 AI 的正文换成一句可读描述，不把 XML 糊给模型。
                 # - 其余类型（语音/红包/系统提示等）仍是 XML 占位，送 AI 没意义还费额度。
                 kind = str(msg.get("type") or "")
+                img_path = None          # 解出来的原图路径（能看懂图时要用）
+                img_note = ""            # 图里是什么；看不懂时为空
                 if kind and kind != "文本":
                     if kind == "图片":
                         md5 = _msg_md5(db, msg)
@@ -364,7 +366,15 @@ def worker_loop():
                             ev(type="image_pending", **{"from": display, "rid": rid, "md5": md5})
                             _spawn_image(db, display, rid, username, md5, kind)
                             stat("image")
-                            # 用可读描述替代 XML，让 AI 知道对方发了张图
+                            # 先同步解一次（命中缓存的图 0ms，未命中也只是本地解密，
+                            # 不联网），拿到真实路径才能决定要不要给 AI 看图。
+                            try:
+                                import media_img
+                                img_path = media_img.extract(
+                                    db.account_dir, db.account, db.wxid, username,
+                                    key=md5, file_md5=md5)
+                            except Exception as _e:
+                                core.log_ai_error("listener 图片预解码失败", repr(_e))
                             content = "[图片]"
                         else:
                             content = "[图片]"
@@ -419,10 +429,33 @@ def worker_loop():
 
                 # 私聊走默认库；群聊走「默认库 + 本群库」，绝不读其他群
                 scope = ("g:" + username) if is_group else None
+
+                # ---- 图片理解：按当前模型能力自动分流 ----
+                # 支持看图 → 描述塞进正文，AI 真的知道图里是什么（B）
+                # 不支持   → 明确告诉 AI 自己看不到，让它礼貌请对方打字（C）
+                # 两条路都不报错，也不假装看得见。
+                if kind == "图片":
+                    if img_path and os.path.exists(img_path):
+                        ok, vmodel, why = core.vision_ready(cfg)
+                        if ok:
+                            desc = core.describe_image(img_path, cfg, "")
+                            if desc:
+                                img_note = desc
+                                content = "[图片] " + desc
+                                ev(type="note", text="已看图：%s" % desc[:80])
+                            else:
+                                ev(type="note", text="看图没返回内容（%s）" % why[:60])
+                        else:
+                            ev(type="note", text="当前模型看不了图：%s" % why[:60])
+
                 ev(type="thinking", **{"from": display, "rid": rid, "scope": scope or "默认库"})
                 try:
+                    # 图片没被理解（模型不支持 / 关掉了 / 解密失败）时告诉 AI 它看不到，
+                    # 否则模型会顺着「[图片]」这三个字编造图里有什么。
+                    blind = (kind == "图片" and not img_note)
                     reply, trace = core.ai_reply(
-                        content, history[username], cfg, scope=scope, want_trace=True)
+                        content, history[username], cfg, scope=scope, want_trace=True,
+                        img_blind=blind)
                 except Exception as e:
                     stat("errors")
                     import traceback as _tb

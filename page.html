@@ -571,6 +571,14 @@ hr{border:0;border-top:1px solid var(--line-2);margin:16px 0}
             <div class="field"><label>温度（越低越稳定）</label><input id="temperature" type="number" step="0.1" min="0" max="2"></div>
             <div class="field"><label>最大回复字数（tokens）</label><input id="max_tokens" type="number" min="100" max="4000"></div>
           </div>
+          <div class="field">
+            <label>看图模型（可选，留空 = 用上面的主模型）</label>
+            <input id="vision_model" placeholder="例如 qwen/qwen-3.7-flash">
+            <div class="note" style="margin:6px 0 0">
+              主模型不支持看图时，在这里填一个<b>支持视觉</b>的模型：图片只走它，文字聊天仍用主模型，省钱。<br>
+              当前状态：<b id="vstate">检测中…</b>
+            </div>
+          </div>
           <div style="display:flex;gap:8px">
             <button onclick="saveConfig()">保存配置</button>
             <button class="ghost" onclick="testAI()">测试连通</button>
@@ -957,8 +965,19 @@ function loadConfig(){fetch('/api/config').then(r=>r.json()).then(c=>{
   document.getElementById('keynoted').textContent=c.api_key_set?('（已保存：'+c.api_key_masked+'）'):'（未设置）';
   document.getElementById('autosend').checked=!!c.auto_send;
   document.getElementById('explainon').checked=!!c.explain_enabled;
+  document.getElementById('vision_model').value=c.vision_model||'';
+  loadVisionState();
 });}
-function saveConfig(){const d={api_base:document.getElementById('api_base').value.trim(),model:document.getElementById('model').value.trim(),temperature:parseFloat(document.getElementById('temperature').value),max_tokens:parseInt(document.getElementById('max_tokens').value),persona:document.getElementById('persona').value,reply_instructions:document.getElementById('reply_instructions').value,auto_send:document.getElementById('autosend').checked,explain_enabled:document.getElementById('explainon').checked};
+/* 问后端「现在这个配置到底能不能看图」，把结果直接写在设置页，
+   省得用户猜。状态来自 /api/vision。 */
+function loadVisionState(){
+  const el=document.getElementById('vstate');if(!el)return;
+  fetch('/api/vision').then(r=>r.json()).then(x=>{
+    el.textContent=x.ok?('✓ 能看图（用 '+x.model+'）'):('✗ 看不了图 —— '+x.why);
+    el.style.color=x.ok?'var(--ok,#22a06b)':'var(--warn,#d97706)';
+  }).catch(()=>{el.textContent='状态未知';});
+}
+function saveConfig(){const d={api_base:document.getElementById('api_base').value.trim(),model:document.getElementById('model').value.trim(),temperature:parseFloat(document.getElementById('temperature').value),max_tokens:parseInt(document.getElementById('max_tokens').value),persona:document.getElementById('persona').value,reply_instructions:document.getElementById('reply_instructions').value,auto_send:document.getElementById('autosend').checked,explain_enabled:document.getElementById('explainon').checked,image_vision:true,vision_model:document.getElementById('vision_model').value.trim()};
   const k=document.getElementById('api_key').value.trim();if(k)d.api_key=k;
   fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)}).then(r=>r.json()).then(x=>{show('cfgmsg',x.ok,x.ok?'配置已保存':'保存失败：'+x.error);if(x.ok)loadConfig();});}
 function testAI(){show('cfgmsg',true,'正在测试…');fetch('/api/test',{method:'POST'}).then(r=>r.json()).then(x=>show('cfgmsg',x.ok,'连通正常（'+x.ms+'ms）：'+x.reply+(x.error?' | '+x.error:''))).catch(e=>show('cfgmsg',false,'测试失败：'+e));}

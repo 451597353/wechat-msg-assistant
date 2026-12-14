@@ -80,6 +80,14 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b)
         elif p == "/api/config":
             self._json(core.public_config())
+        elif p == "/api/vision":
+            # 设置页用来显示「现在到底能不能看图」。探测结果内部缓存 1 小时，
+            # 这个接口可以随便刷，不会每次都打网关。
+            try:
+                ok, model, why = core.vision_ready()
+            except Exception as e:
+                ok, model, why = False, "", "探测失败：%s" % str(e)[:120]
+            self._json({"ok": ok, "model": model, "why": why})
         elif p == "/api/knowledge":
             q = urlparse(self.path).query
             scope = q.split("scope=", 1)[1].split("&", 1)[0] if "scope=" in q else ""
